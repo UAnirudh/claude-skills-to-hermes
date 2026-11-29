@@ -184,8 +184,9 @@ whose `SKILL.md` was modified most recently among the copies that actually
 changed — a copy Skill Bridge generated and nobody has touched since is not a
 candidate, so its fresh timestamp cannot beat your edit. `--prefer <harness>`
 reads the copy in that harness. Either flag only changes which copy is read;
-everything is still written to the profile's targets. When more than one harness
-holds a name, `sync` prints which copy it read and the two flags that change it.
+everything is still written to the profile's targets. When a copy someone edited
+would lose to one nobody touched, `sync` says so, names the harness it read and
+the two flags that change that.
 
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those

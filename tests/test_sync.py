@@ -178,6 +178,33 @@ def _synced_skill(target: Path) -> str:
     return (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _mark_generated(skill_dir: Path, *, edited: bool = False) -> None:
+    """Give a copy the marker a sync writes, and optionally edit it after."""
+    write_marker(
+        skill_dir,
+        source_format=AgentFormat.CLAUDE_CODE,
+        target_format=AgentFormat.CLAUDE_CODE,
+        output_hash=tree_hash(skill_dir),
+    )
+    if edited:
+        path = skill_dir / "SKILL.md"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n## Edited\n", encoding="utf-8"
+        )
+
+
+def _shared_generated_profile(
+    tmp_path: Path, *, edited_in: str | None = None
+) -> tuple[SyncProfile, Path]:
+    """Two harnesses holding one skill that sync itself wrote."""
+    profile, target = _duplicate_profile(tmp_path, edited_in=edited_in or "hermes")
+    for location in profile.sources:
+        _mark_generated(
+            location.path / "demo", edited=location.path.name == edited_in
+        )
+    return profile, target
+
+
 def test_the_most_recently_edited_copy_wins(tmp_path):
     profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
 
@@ -237,27 +264,35 @@ def test_without_a_choice_the_first_harness_still_wins(tmp_path):
     assert "claude copy" in _synced_skill(target)
 
 
-def test_a_duplicate_name_says_which_copy_won_and_how_to_change_it(tmp_path):
-    profile, _target = _duplicate_profile(tmp_path, edited_in="hermes")
+def test_a_shared_name_with_no_edits_is_not_reported(tmp_path):
+    """An --all profile shares every skill; equal copies are not news."""
+    profile, _target = _shared_generated_profile(tmp_path)
+
+    results = sync_profile(profile)
+
+    assert results
+    assert not [w for result in results for w in result.warnings if "'demo'" in w]
+
+
+def test_an_edit_losing_to_an_untouched_copy_is_reported(tmp_path):
+    profile, _target = _shared_generated_profile(tmp_path, edited_in="hermes")
 
     results = sync_profile(profile)
 
     notes = [w for result in results for w in result.warnings if "'demo'" in w]
     assert len(notes) == 1, notes
-    assert "claude-code, hermes" in notes[0]
-    assert "synced the copy from claude-code" in notes[0]
+    assert "was edited in hermes" in notes[0]
+    assert "synced from claude-code" in notes[0]
     assert "sync --newest" in notes[0]
 
 
-def test_the_duplicate_note_names_the_copy_a_choice_read(tmp_path):
-    profile, _target = _duplicate_profile(tmp_path, edited_in="hermes")
+def test_a_choice_that_follows_the_edit_is_not_reported(tmp_path):
+    profile, _target = _shared_generated_profile(tmp_path, edited_in="hermes")
 
     results = sync_profile(profile, pick=newest_copy)
 
-    notes = [w for result in results for w in result.warnings if "'demo'" in w]
-    assert len(notes) == 1, notes
-    assert "synced the copy from hermes" in notes[0]
-    assert "--newest" not in notes[0]  # already chose; no hint needed
+    assert results
+    assert not [w for result in results for w in result.warnings if "'demo'" in w]
 
 
 def test_a_unique_skill_name_gets_no_duplicate_note(tmp_path):
@@ -279,8 +314,10 @@ def test_a_unique_skill_name_gets_no_duplicate_note(tmp_path):
 
 def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
     claude, hermes = tmp_path / "claude", tmp_path / "hermes"
-    _write_copy(claude, "demo", "claude copy", seen_at=_EARLY)
-    _write_copy(hermes, "demo", "hermes copy", seen_at=_LATER)
+    _mark_generated(_write_copy(claude, "demo", "claude copy", seen_at=_EARLY))
+    _mark_generated(
+        _write_copy(hermes, "demo", "hermes copy", seen_at=_LATER), edited=True
+    )
     target = tmp_path / "target"
     config = tmp_path / "skill-bridge.yaml"
     config.write_text(
@@ -306,7 +343,7 @@ def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
     )
     assert preferred.exit_code == 0, preferred.output
     assert "claude copy" in _synced_skill(target)
-    assert "synced the copy from claude-code" in preferred.output
+    assert "was edited in hermes" in preferred.output
 
     newest = CliRunner().invoke(main, ["sync", "--config", str(config), "--newest"])
     assert newest.exit_code == 0, newest.output

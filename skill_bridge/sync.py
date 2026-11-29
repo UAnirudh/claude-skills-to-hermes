@@ -202,17 +202,35 @@ def _duplicate_note(
     candidates: list[tuple[SkillLocation, Path]],
     chosen: tuple[SkillLocation, Path],
     pick: SourcePick | None,
-) -> str:
-    """Say which copy of a repeated skill name won, and how to choose another."""
-    formats = ", ".join(sorted({loc.format.value for loc, _ in candidates}))
+) -> str | None:
+    """Warn when the copy sync reads would discard an edit made elsewhere.
+
+    Several harnesses holding one skill name is the normal state of an
+    ``install --all`` profile, and copies nobody has touched are equal, so
+    reporting the choice every run would be noise. The case worth a line is
+    exactly the one where a copy somebody changed loses to one nobody did.
+    """
+    if _edited_since_written(chosen[1]):
+        return None
+    chosen_real = os.path.realpath(chosen[1])
+    edited = sorted(
+        {
+            loc.format.value
+            for loc, skill_dir in candidates
+            if os.path.realpath(skill_dir) != chosen_real
+            and _edited_since_written(skill_dir)
+        }
+    )
+    if not edited:
+        return None
     # A caller that already chose does not need to be told how to choose.
     hint = (
         ""
         if pick is not None
-        else " (sync --newest follows your edit; sync --prefer <harness> chooses)"
+        else " (sync --newest keeps the edit; sync --prefer <harness> chooses)"
     )
     return (
-        f"'{slug}' is in {formats}; synced the copy from "
+        f"'{slug}' was edited in {', '.join(edited)} but synced from "
         f"{chosen[0].format.value}{hint}"
     )
 
@@ -228,8 +246,8 @@ def collect_source_skills(
 
     Two harnesses can hold a skill of the same name: the first source wins by
     default, and ``pick`` decides instead when there is more than one copy.
-    ``notes`` receives, per chosen skill directory, one line saying which copy
-    won when there was something to choose between.
+    ``notes`` receives, per chosen skill directory, a warning when that choice
+    would discard an edit made in another harness.
     """
     seen_paths: set[str] = set()
     by_slug: dict[str, list[tuple[SkillLocation, Path]]] = {}
@@ -269,9 +287,9 @@ def collect_source_skills(
         candidates = by_slug[slug]
         chosen = _pick_copy(candidates, pick)
         if notes is not None and len(candidates) > 1:
-            notes[os.path.realpath(chosen[1])] = _duplicate_note(
-                slug, candidates, chosen, pick
-            )
+            note = _duplicate_note(slug, candidates, chosen, pick)
+            if note is not None:
+                notes[os.path.realpath(chosen[1])] = note
         entries.append(chosen)
     return entries
 
