@@ -397,6 +397,41 @@ def test_watch_profile_schedules_every_all_target(home, monkeypatch):
     )
 
 
+def test_a_harness_installed_mid_watch_becomes_a_target_too(home, monkeypatch):
+    """A folder that appears under a running --all watch must be fed, not only read.
+
+    Targets are a snapshot of the harnesses that existed when `install --all`
+    wrote the profile, while sources are resolved live, so a harness installed
+    mid-watch used to feed the sync without ever receiving anything.
+    """
+    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "existing")
+    global_skill_root(AgentFormat.HERMES).mkdir(parents=True, exist_ok=True)
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+    cursor = global_skill_root(AgentFormat.CURSOR)
+
+    observer = FakeObserver()
+    monkeypatch.setattr(watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer))
+    monkeypatch.setattr(watch, "RESCAN_SECONDS", 0.0)
+    ticks: list[int] = []
+
+    def sleep(_seconds):
+        ticks.append(1)
+        if len(ticks) == 1:
+            write_skill(cursor, "brand-new")  # Cursor is installed mid-watch
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.time, "sleep", sleep)
+
+    watch.watch_profile(profile)
+
+    assert (cursor / "existing" / "SKILL.md").is_file()
+    for fmt in (AgentFormat.CLAUDE_CODE, AgentFormat.HERMES):
+        assert (global_skill_root(fmt) / "brand-new" / "SKILL.md").is_file()
+
+
 def test_sync_own_writes_do_not_retrigger_the_watch(home):
     """Fanning a change out must not feed the writes back in as new changes."""
     write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "fan-out")
