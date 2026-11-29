@@ -237,6 +237,46 @@ def test_without_a_choice_the_first_harness_still_wins(tmp_path):
     assert "claude copy" in _synced_skill(target)
 
 
+def test_a_duplicate_name_says_which_copy_won_and_how_to_change_it(tmp_path):
+    profile, _target = _duplicate_profile(tmp_path, edited_in="hermes")
+
+    results = sync_profile(profile)
+
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    assert "claude-code, hermes" in notes[0]
+    assert "synced the copy from claude-code" in notes[0]
+    assert "sync --newest" in notes[0]
+
+
+def test_the_duplicate_note_names_the_copy_a_choice_read(tmp_path):
+    profile, _target = _duplicate_profile(tmp_path, edited_in="hermes")
+
+    results = sync_profile(profile, pick=newest_copy)
+
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    assert "synced the copy from hermes" in notes[0]
+    assert "--newest" not in notes[0]  # already chose; no hint needed
+
+
+def test_a_unique_skill_name_gets_no_duplicate_note(tmp_path):
+    source = tmp_path / "source"
+    _write_copy(source, "only-one", "the only copy", seen_at=_EARLY)
+    profile = SyncProfile(
+        name="test",
+        source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=source),
+        targets=[
+            SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "target")
+        ],
+    )
+
+    results = sync_profile(profile)
+
+    assert results
+    assert not [w for result in results for w in result.warnings if "'only-one'" in w]
+
+
 def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
     claude, hermes = tmp_path / "claude", tmp_path / "hermes"
     _write_copy(claude, "demo", "claude copy", seen_at=_EARLY)
@@ -266,6 +306,7 @@ def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
     )
     assert preferred.exit_code == 0, preferred.output
     assert "claude copy" in _synced_skill(target)
+    assert "synced the copy from claude-code" in preferred.output
 
     newest = CliRunner().invoke(main, ["sync", "--config", str(config), "--newest"])
     assert newest.exit_code == 0, newest.output

@@ -197,16 +197,39 @@ def _pick_copy(
     return pick(candidates)
 
 
+def _duplicate_note(
+    slug: str,
+    candidates: list[tuple[SkillLocation, Path]],
+    chosen: tuple[SkillLocation, Path],
+    pick: SourcePick | None,
+) -> str:
+    """Say which copy of a repeated skill name won, and how to choose another."""
+    formats = ", ".join(sorted({loc.format.value for loc, _ in candidates}))
+    # A caller that already chose does not need to be told how to choose.
+    hint = (
+        ""
+        if pick is not None
+        else " (sync --newest follows your edit; sync --prefer <harness> chooses)"
+    )
+    return (
+        f"'{slug}' is in {formats}; synced the copy from "
+        f"{chosen[0].format.value}{hint}"
+    )
+
+
 def collect_source_skills(
     sources: list[SkillLocation],
     *,
     skill_name: str | None = None,
     pick: SourcePick | None = None,
+    notes: dict[str, str] | None = None,
 ) -> list[tuple[SkillLocation, Path]]:
     """Discover skills across sources, de-duplicated by path and skill name.
 
     Two harnesses can hold a skill of the same name: the first source wins by
     default, and ``pick`` decides instead when there is more than one copy.
+    ``notes`` receives, per chosen skill directory, one line saying which copy
+    won when there was something to choose between.
     """
     seen_paths: set[str] = set()
     by_slug: dict[str, list[tuple[SkillLocation, Path]]] = {}
@@ -241,7 +264,16 @@ def collect_source_skills(
                 by_slug[slug] = []
             by_slug[slug].append((loc, skill_dir))
 
-    return [_pick_copy(by_slug[slug], pick) for slug in order]
+    entries: list[tuple[SkillLocation, Path]] = []
+    for slug in order:
+        candidates = by_slug[slug]
+        chosen = _pick_copy(candidates, pick)
+        if notes is not None and len(candidates) > 1:
+            notes[os.path.realpath(chosen[1])] = _duplicate_note(
+                slug, candidates, chosen, pick
+            )
+        entries.append(chosen)
+    return entries
 
 
 def reverse_convert(
@@ -328,7 +360,10 @@ def sync_profile(
             "skill-bridge.yaml"
         )
 
-    entries = collect_source_skills(sources, skill_name=skill_name, pick=pick)
+    notes: dict[str, str] = {}
+    entries = collect_source_skills(
+        sources, skill_name=skill_name, pick=pick, notes=notes
+    )
     if not entries:
         if skill_name:
             listed = ", ".join(s.describe() for s in sources)
@@ -338,7 +373,12 @@ def sync_profile(
 
     results: list[ConversionResult] = []
     for loc, skill_dir in entries:
-        results.extend(sync_skill_from(profile, loc, skill_dir))
+        produced = sync_skill_from(profile, loc, skill_dir)
+        note = notes.get(os.path.realpath(skill_dir))
+        if note and produced:
+            # Once per skill, not once per target: it describes the choice.
+            produced[0].warnings.append(note)
+        results.extend(produced)
     return results
 
 
