@@ -98,8 +98,6 @@ class _RootWatcher:
         self.profile = profile
         #: Real path of each watched root, and the watch the observer returned.
         self.watches: dict[str, object] = {}
-        #: Roots last armed by `refresh`, i.e. the harnesses that just appeared.
-        self.new_roots: list[Path] = []
 
     def forget(self, path: str) -> None:
         """Drop the watch on a root that was deleted or moved under us.
@@ -116,9 +114,8 @@ class _RootWatcher:
         except (KeyError, OSError):
             pass  # already gone: the kernel dropped it with the directory
 
-    def refresh(self) -> bool:
-        """Watch new roots, forget vanished ones. True if a root was added."""
-        self.new_roots = []
+    def refresh(self) -> list[Path]:
+        """Watch new roots, forget vanished ones; returns the roots just armed."""
         for real, watch in list(self.watches.items()):
             if Path(real).is_dir():
                 continue
@@ -128,7 +125,7 @@ class _RootWatcher:
                 pass  # already gone: the kernel dropped it with the directory
             del self.watches[real]
 
-        added = False
+        added: list[Path] = []
         for root in watch_roots(self.profile):
             real = os.path.realpath(root)
             if real in self.watches:
@@ -138,14 +135,11 @@ class _RootWatcher:
             except OSError:
                 continue  # vanished between listing and scheduling: next rescan
             self.watches[real] = watch
-            self.new_roots.append(root)
-            added = True
+            added.append(root)
         return added
 
 
-def add_new_targets(
-    profile: SyncProfile, new_roots: list[Path]
-) -> list[SkillLocation]:
+def add_new_targets(profile: SyncProfile, new_roots: list[Path]) -> None:
     """Target harness folders that appeared while this watch was running.
 
     An ``install --all`` profile's ``targets`` are the harnesses that existed
@@ -156,18 +150,15 @@ def add_new_targets(
     the config before watch started stays dropped.
     """
     if not new_roots or not sources_include_targets(profile):
-        return []
+        return
     appearing = {os.path.realpath(root) for root in new_roots}
-    known = {os.path.realpath(target.path) for target in profile.targets}
-    added: list[SkillLocation] = []
+    targeted = {os.path.realpath(target.path) for target in profile.targets}
     for location in profile_sources(profile):
         real = os.path.realpath(location.path)
-        if real in known or real not in appearing:
+        # profile_sources already resolves one location per real directory.
+        if real not in appearing or real in targeted:
             continue
-        known.add(real)
-        added.append(location)
-    profile.targets.extend(added)
-    return added
+        profile.targets.append(location)
 
 
 def skill_dir_containing(path: Path, root: Path) -> Path | None:
@@ -405,11 +396,12 @@ def watch_profile(
             now = time.monotonic()
             if now - last_scan >= RESCAN_SECONDS:
                 last_scan = now
-                if roots.refresh():
+                new_roots = roots.refresh()
+                if new_roots:
                     # Skills may already exist in a harness installed mid-watch;
                     # there will be no filesystem event for them. An --all
                     # profile also has to write into it, not just read it.
-                    add_new_targets(profile, roots.new_roots)
+                    add_new_targets(profile, new_roots)
                     handler.trigger("new source harness", force=True)
     except KeyboardInterrupt:
         pass

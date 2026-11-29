@@ -265,7 +265,7 @@ def test_a_deleted_root_is_forgotten_so_it_can_be_watched_again(home):
     profile = auto_import_config(AgentFormat.HERMES).get_profile(None)
     observer = FakeObserver()
     roots = watch._RootWatcher(observer, object(), profile)
-    assert roots.refresh() is True
+    assert roots.refresh() == [claude]
 
     shutil.rmtree(claude)
     roots.forget(str(claude))  # watchdog reports the root's own deletion
@@ -274,7 +274,7 @@ def test_a_deleted_root_is_forgotten_so_it_can_be_watched_again(home):
     # Recreated before the rescan that would have noticed it missing: the
     # forgotten watch is what lets it be armed again.
     write_skill(claude, "back")
-    assert roots.refresh() is True
+    assert roots.refresh() == [claude]
     assert observer.scheduled == [str(claude), str(claude)]
 
 
