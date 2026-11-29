@@ -61,7 +61,13 @@ from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
 from skill_bridge.prune import RemovalPlan, RemovalItem, apply_removals, plan_removals
 from skill_bridge.remote import RemoteError, checkout
-from skill_bridge.sync import reverse_convert, run_prune, run_sync
+from skill_bridge.sync import (
+    newest_copy,
+    prefer_harness,
+    reverse_convert,
+    run_prune,
+    run_sync,
+)
 from skill_bridge.validator import validate_skill
 from skill_bridge.watch import watch_from_config, watch_roots
 
@@ -1490,6 +1496,16 @@ def reverse_cmd(
     help="With --prune: report what would be removed, change nothing",
 )
 @click.option(
+    "--prefer",
+    default=None,
+    help="With duplicate skill names: sync the copy from this harness",
+)
+@click.option(
+    "--newest",
+    is_flag=True,
+    help="With duplicate skill names: sync the copy edited most recently",
+)
+@click.option(
     "--lock-timeout",
     type=float,
     default=DEFAULT_LOCK_WAIT,
@@ -1502,11 +1518,15 @@ def sync_cmd(
     skill_name: str | None,
     prune: bool,
     dry_run: bool,
+    prefer: str | None,
+    newest: bool,
     lock_timeout: float,
 ) -> None:
     """Sync skills using skill-bridge.yaml profile (sources -> all targets)."""
     if dry_run and not prune:
         raise click.UsageError("--dry-run only applies together with --prune")
+    if prefer and newest:
+        raise click.UsageError("Use --prefer <harness> or --newest, not both")
 
     try:
         cfg = load_config(config)
@@ -1526,6 +1546,12 @@ def sync_cmd(
         source_label = ", ".join(loc.describe() for loc in locs)
     console.print(f"[bold]Profile:[/bold] {prof.name}  [bold]sources:[/bold] {source_label}")
 
+    pick = None
+    if prefer:
+        pick = prefer_harness(_parse_format(prefer))
+    elif newest:
+        pick = newest_copy
+
     results = []
     if dry_run:
         console.print("[dim]Dry run: sync skipped, only pruning is reported.[/dim]")
@@ -1535,6 +1561,7 @@ def sync_cmd(
                 profile_name=profile,
                 config_path=config,
                 skill_name=skill_name,
+                pick=pick,
                 lock_wait=lock_timeout,
             )
         except (FileNotFoundError, RemoteError) as exc:

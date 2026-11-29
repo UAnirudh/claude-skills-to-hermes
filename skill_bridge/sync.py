@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from skill_bridge.prune import (
     plan_removals,
     source_disappeared,
 )
+from skill_bridge.provenance import read_marker, tree_hash
 from skill_bridge.remote import checkout, checkout_dir
 from skill_bridge.utils import slugify_name
 
@@ -131,15 +133,84 @@ def _skills_matching(root: Path, skill_name: str) -> list[Path]:
     return matched
 
 
+#: Chooses one of several harnesses' copies of the same skill.
+SourcePick = Callable[[list[tuple[SkillLocation, Path]]], tuple[SkillLocation, Path]]
+
+
+def prefer_harness(fmt: AgentFormat) -> SourcePick:
+    """A chooser that takes the copy in ``fmt``, falling back to the first."""
+
+    def pick(
+        candidates: list[tuple[SkillLocation, Path]],
+    ) -> tuple[SkillLocation, Path]:
+        for loc, skill_dir in candidates:
+            if loc.format == fmt:
+                return loc, skill_dir
+        return candidates[0]
+
+    return pick
+
+
+def _edited_since_written(skill_dir: Path) -> bool:
+    """True when a copy says something skill-bridge did not write into it.
+
+    A generated copy that still matches the fingerprint in its marker is
+    untouched output, so it cannot be the copy somebody edited. A copy with no
+    marker, or one too old to carry a fingerprint, is authored by hand here.
+    """
+    output_sha = read_marker(skill_dir).get("output-sha")
+    if not output_sha:
+        return True
+    try:
+        return tree_hash(skill_dir) != output_sha
+    except OSError:
+        return True
+
+
+def newest_copy(
+    candidates: list[tuple[SkillLocation, Path]],
+) -> tuple[SkillLocation, Path]:
+    """The copy edited last, judged by ``SKILL.md``'s modification time.
+
+    Untouched copies skill-bridge generated are not candidates: their fresh
+    timestamp is this sync's own output, not a change, and letting it win would
+    overwrite the very edit this chooser exists to keep. With nothing edited,
+    the first copy wins, which is the plain behaviour.
+    """
+
+    def written(skill_dir: Path) -> int:
+        try:
+            return (skill_dir / "SKILL.md").stat().st_mtime_ns
+        except OSError:
+            return -1
+
+    edited = [c for c in candidates if _edited_since_written(c[1])]
+    return max(edited or candidates[:1], key=lambda candidate: written(candidate[1]))
+
+
+def _pick_copy(
+    candidates: list[tuple[SkillLocation, Path]], pick: SourcePick | None
+) -> tuple[SkillLocation, Path]:
+    """The copy to sync when several harnesses hold the same skill name."""
+    if pick is None or len(candidates) == 1:
+        return candidates[0]
+    return pick(candidates)
+
+
 def collect_source_skills(
     sources: list[SkillLocation],
     *,
     skill_name: str | None = None,
+    pick: SourcePick | None = None,
 ) -> list[tuple[SkillLocation, Path]]:
-    """Discover skills across sources, de-duplicated by path and skill name."""
-    entries: list[tuple[SkillLocation, Path]] = []
+    """Discover skills across sources, de-duplicated by path and skill name.
+
+    Two harnesses can hold a skill of the same name: the first source wins by
+    default, and ``pick`` decides instead when there is more than one copy.
+    """
     seen_paths: set[str] = set()
-    seen_names: set[str] = set()
+    by_slug: dict[str, list[tuple[SkillLocation, Path]]] = {}
+    order: list[str] = []
 
     for loc in sources:
         root = loc.path
@@ -165,11 +236,12 @@ def collect_source_skills(
                 # `sync --prune` deletes it instead.
                 continue
             slug = slugify_name(skill_dir.name)
-            if slug in seen_names:
-                continue
-            seen_names.add(slug)
-            entries.append((loc, skill_dir))
-    return entries
+            if slug not in by_slug:
+                order.append(slug)
+                by_slug[slug] = []
+            by_slug[slug].append((loc, skill_dir))
+
+    return [_pick_copy(by_slug[slug], pick) for slug in order]
 
 
 def reverse_convert(
@@ -241,6 +313,7 @@ def sync_profile(
     profile: SyncProfile,
     *,
     skill_name: str | None = None,
+    pick: SourcePick | None = None,
 ) -> list[ConversionResult]:
     """Convert source skills (one or many harnesses) to all targets in a profile."""
     # A run killed outright cannot clean up the directory it was staging in.
@@ -255,7 +328,7 @@ def sync_profile(
             "skill-bridge.yaml"
         )
 
-    entries = collect_source_skills(sources, skill_name=skill_name)
+    entries = collect_source_skills(sources, skill_name=skill_name, pick=pick)
     if not entries:
         if skill_name:
             listed = ", ".join(s.describe() for s in sources)
@@ -274,13 +347,14 @@ def run_sync(
     config_path: Path | None = None,
     *,
     skill_name: str | None = None,
+    pick: SourcePick | None = None,
     lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[ConversionResult]:
     """Convert every source to every target, under the profile's run lock."""
     config: BridgeConfig = load_config(config_path)
     profile = config.get_profile(profile_name)
     with exclusive_run(lock_path(config.config_path), wait=lock_wait):
-        return sync_profile(profile, skill_name=skill_name)
+        return sync_profile(profile, skill_name=skill_name, pick=pick)
 
 
 def run_prune(

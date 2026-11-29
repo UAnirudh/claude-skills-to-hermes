@@ -1,12 +1,27 @@
+import os
 from pathlib import Path
 
 import pytest
 import yaml
+from click.testing import CliRunner
 
 from skill_bridge.agent_paths import global_skill_root, resolve_skill_path
-from skill_bridge.config import init_config_interactive, save_config, load_config
+from skill_bridge.cli import main
+from skill_bridge.config import (
+    SkillLocation,
+    SyncProfile,
+    init_config_interactive,
+    save_config,
+    load_config,
+)
 from skill_bridge.models import AgentFormat
-from skill_bridge.sync import reverse_convert, sync_profile
+from skill_bridge.provenance import tree_hash, write_marker
+from skill_bridge.sync import (
+    newest_copy,
+    prefer_harness,
+    reverse_convert,
+    sync_profile,
+)
 
 
 def test_global_paths():
@@ -116,3 +131,149 @@ def test_reverse_convert_custom_paths(tmp_path):
     )
     assert len(results) == 1
     assert (tgt_root / "my-skill" / "SKILL.md").is_file()
+
+
+#: Modification time of the copy that was not edited; the other is later.
+_EARLY = 1_600_000_000_000_000_000
+_LATER = _EARLY + 10_000_000_000
+
+
+def _write_copy(root: Path, name: str, note: str, *, seen_at: int) -> Path:
+    """A skill whose SKILL.md says ``note`` and was modified at ``seen_at``."""
+    skill_dir = root / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    path = skill_dir / "SKILL.md"
+    path.write_text(
+        f"---\nname: {name}\ndescription: {note}\n---\n\n# {note}\n",
+        encoding="utf-8",
+    )
+    os.utime(path, ns=(seen_at, seen_at))
+    return skill_dir
+
+
+def _duplicate_profile(
+    tmp_path: Path, *, edited_in: str
+) -> tuple[SyncProfile, Path]:
+    """Two harnesses holding one skill name; ``edited_in`` was edited last."""
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    _write_copy(
+        claude, "demo", "claude copy", seen_at=_EARLY if edited_in == "hermes" else _LATER
+    )
+    _write_copy(
+        hermes, "demo", "hermes copy", seen_at=_EARLY if edited_in == "claude" else _LATER
+    )
+    target = tmp_path / "target"
+    profile = SyncProfile(
+        name="test",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=target)],
+    )
+    return profile, target
+
+
+def _synced_skill(target: Path) -> str:
+    return (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_the_most_recently_edited_copy_wins(tmp_path):
+    profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
+
+    sync_profile(profile, pick=newest_copy)
+
+    assert "hermes copy" in _synced_skill(target)
+
+
+def test_an_untouched_generated_copy_does_not_beat_a_hand_edit(tmp_path):
+    """--newest keeps the edit, not the newer timestamp of sync's own output."""
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    _write_copy(claude, "demo", "hand edited", seen_at=_EARLY)
+    generated = _write_copy(hermes, "demo", "generated copy", seen_at=_LATER)
+    write_marker(
+        generated,
+        source_format=AgentFormat.CLAUDE_CODE,
+        target_format=AgentFormat.HERMES,
+        output_hash=tree_hash(generated),
+    )
+    target = tmp_path / "target"
+    profile = SyncProfile(
+        name="test",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=target)],
+    )
+
+    sync_profile(profile, pick=newest_copy)
+
+    assert "hand edited" in _synced_skill(target)
+
+
+def test_the_newest_choice_follows_a_later_edit(tmp_path):
+    profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
+    _write_copy(tmp_path / "claude", "demo", "claude copy, edited again", seen_at=_LATER * 2)
+
+    sync_profile(profile, pick=newest_copy)
+
+    assert "edited again" in _synced_skill(target)
+
+
+def test_prefer_takes_the_named_harness_even_when_it_is_older(tmp_path):
+    profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
+
+    sync_profile(profile, pick=prefer_harness(AgentFormat.CLAUDE_CODE))
+
+    assert "claude copy" in _synced_skill(target)
+
+
+def test_without_a_choice_the_first_harness_still_wins(tmp_path):
+    profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
+
+    sync_profile(profile)
+
+    assert "claude copy" in _synced_skill(target)
+
+
+def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    _write_copy(claude, "demo", "claude copy", seen_at=_EARLY)
+    _write_copy(hermes, "demo", "hermes copy", seen_at=_LATER)
+    target = tmp_path / "target"
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "sources": [
+                            {"format": "claude-code", "path": str(claude)},
+                            {"format": "hermes", "path": str(hermes)},
+                        ],
+                        "targets": [{"format": "codex", "path": str(target)}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    preferred = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--prefer", "claude-code"]
+    )
+    assert preferred.exit_code == 0, preferred.output
+    assert "claude copy" in _synced_skill(target)
+
+    newest = CliRunner().invoke(main, ["sync", "--config", str(config), "--newest"])
+    assert newest.exit_code == 0, newest.output
+    assert "hermes copy" in _synced_skill(target)
+
+    both = CliRunner().invoke(
+        main,
+        ["sync", "--config", str(config), "--prefer", "hermes", "--newest"],
+    )
+    assert both.exit_code == 2
+    assert "not both" in both.output

@@ -69,7 +69,7 @@ skill-bridge install --harness hermes   # convert every other harness's skills i
 3. writes a `skill-bridge.yaml` profile called `auto-import` so `skill-bridge sync` and `skill-bridge watch` keep them current (`watch` follows every source the profile resolves, including harnesses installed while it runs; a `--scope project` install writes a project-scoped profile that keeps refreshing the project copy),
 4. records a `.skill-bridge.json` provenance marker in each converted skill.
 
-With no `--harness`, `install` uses the only harness detected on the machine and, when several are installed, shows a numbered picker (`all` in the picker installs into every one). Detection follows `--scope`, so `install --scope project` offers the harnesses that live in this project. `--all` does the same without prompting and writes one `auto-import` profile whose `targets:` list covers each harness, so one `sync` refreshes them all (plain `sync` takes each skill from the first harness that has it, so a change made in another harness is not the one that wins; `watch` follows every harness directory and fans an edit out from the harness you changed it in, ignoring the writes its own sync makes so one edit syncs once instead of re-triggering itself). Re-running `install --all` refreshes that profile instead of leaving it stale: newly detected harnesses are added, while targets already in it, any `sources:` you edited, and other profiles stay as they are. Harnesses that share one skill directory (Codex and Amp both use `~/.agents/skills`) are installed into once.
+With no `--harness`, `install` uses the only harness detected on the machine and, when several are installed, shows a numbered picker (`all` in the picker installs into every one). Detection follows `--scope`, so `install --scope project` offers the harnesses that live in this project. `--all` does the same without prompting and writes one `auto-import` profile whose `targets:` list covers each harness, so one `sync` refreshes them all (plain `sync` takes each skill from the first harness that has it, so a change made in another harness is not the one that wins unless you ask for it with `sync --newest`; `watch` follows every harness directory and fans an edit out from the harness you changed it in, ignoring the writes its own sync makes so one edit syncs once instead of re-triggering itself). Re-running `install --all` refreshes that profile instead of leaving it stale: newly detected harnesses are added, while targets already in it, any `sources:` you edited, and other profiles stay as they are. Harnesses that share one skill directory (Codex and Amp both use `~/.agents/skills`) are installed into once.
 
 Re-running `install` also keeps the profile pointed at the copy you just wrote: a different `--scope` or `--harness` moves the `auto-import` targets instead of leaving `sync` to refresh a stale global copy, and `--scope both` installs the global and project copies in one run and keeps both fresh. A config file that has no readable `auto-import` profile is never rewritten silently: `install` names it and suggests `--force`.
 
@@ -93,7 +93,7 @@ Safety rules that make automatic import safe to re-run:
 * a copy whose source was deleted or renamed can be removed with `sync --prune` (or `uninstall`), and a skill your harness wrote itself is never deleted;
 * both the marker and the config say **where the source sits inside the tree**, not only on this machine, so a repository with generated copies can be cloned to another path or another operating system and still find its sources: doctor checks the copies instead of calling them stale, and `sync --prune` does not delete them;
 * when several harnesses store skills in the same folder (`.agents/skills` is shared by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Cline, Amp, Zed, Kilo Code, Warp), the destination folder is never treated as a source;
-* duplicate skill names across harnesses are imported once.
+* duplicate skill names across harnesses are imported once, from the first harness in source order (`sync --newest` takes the copy edited last, `sync --prefer <harness>` names the one to use instead);
 
 ## Supported harnesses
 
@@ -173,7 +173,18 @@ skill-bridge sync --prune            # also delete copies whose source was delet
 skill-bridge sync --prune --dry-run  # list those copies, change nothing
 skill-bridge watch                   # re-sync on file changes
 skill-bridge sync --skill my-skill   # sync one skill
+skill-bridge sync --newest           # two harnesses hold a skill: take the copy edited last
+skill-bridge sync --prefer hermes    # ...or take the copy in a harness you name
 ```
+
+Two harnesses can hold a skill of the same name. By default `sync` reads the
+first one in the profile's source order, so an edit made in the other harness
+is what gets overwritten. `--newest` reads the copy you edited, picking the one
+whose `SKILL.md` was modified most recently among the copies that actually
+changed — a copy Skill Bridge generated and nobody has touched since is not a
+candidate, so its fresh timestamp cannot beat your edit. `--prefer <harness>`
+reads the copy in that harness. Either flag only changes which copy is read;
+everything is still written to the profile's targets.
 
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those
