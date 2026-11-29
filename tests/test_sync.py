@@ -178,6 +178,13 @@ def _synced_skill(target: Path) -> str:
     return (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _edit_later(path: Path, text: str) -> None:
+    """Write a file the way a person would: a moment after the sync wrote it."""
+    path.write_text(text, encoding="utf-8")
+    later = path.stat().st_mtime_ns + 1_000_000_000
+    os.utime(path, ns=(later, later))
+
+
 def _mark_generated(skill_dir: Path, *, edited: bool = False) -> None:
     """Give a copy the marker a sync writes, and optionally edit it after."""
     write_marker(
@@ -188,8 +195,8 @@ def _mark_generated(skill_dir: Path, *, edited: bool = False) -> None:
     )
     if edited:
         path = skill_dir / "SKILL.md"
-        path.write_text(
-            path.read_text(encoding="utf-8") + "\n## Edited\n", encoding="utf-8"
+        _edit_later(
+            path, path.read_text(encoding="utf-8") + "\n## Edited\n"
         )
 
 
@@ -284,6 +291,18 @@ def test_an_edit_losing_to_an_untouched_copy_is_reported(tmp_path):
     assert "was edited in hermes" in notes[0]
     assert "synced from claude-code" in notes[0]
     assert "sync --newest" in notes[0]
+
+
+def test_an_edit_outside_skill_md_still_counts(tmp_path):
+    """The edit check looks at the whole copy, not just its entry file."""
+    profile, _target = _shared_generated_profile(tmp_path)
+    _edit_later(tmp_path / "hermes" / "demo" / "reference.md", "hand written\n")
+
+    results = sync_profile(profile)
+
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    assert "was edited in hermes" in notes[0]
 
 
 def test_a_choice_that_follows_the_edit_is_not_reported(tmp_path):

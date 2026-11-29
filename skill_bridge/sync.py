@@ -21,7 +21,12 @@ from skill_bridge.prune import (
     plan_removals,
     source_disappeared,
 )
-from skill_bridge.provenance import read_marker, tree_hash
+from skill_bridge.provenance import (
+    MARKER_FILENAME,
+    marker_path,
+    read_marker,
+    tree_hash,
+)
 from skill_bridge.remote import checkout, checkout_dir
 from skill_bridge.utils import slugify_name
 
@@ -151,15 +156,60 @@ def prefer_harness(fmt: AgentFormat) -> SourcePick:
     return pick
 
 
+#: File times can be rounded to the system clock's tick, which on Windows is
+#: about 16 ms, so a copy written and marked in one tick has entries the same
+#: age as its marker. Anything this close to the marker is treated as part of
+#: writing the copy rather than a later edit.
+_CLOCK_TICK_NS = 50_000_000
+
+
+def _written_since_marker(skill_dir: Path) -> bool:
+    """Whether anything in a copy may be newer than the marker beside it.
+
+    The marker is written once the copy is complete, so an untouched copy has
+    nothing newer than it. Checking that reads directory entries instead of
+    every file, which keeps a sync over a wide ``install --all`` profile from
+    fingerprinting every copy the harnesses share. A deletion moves the
+    directory's timestamp, so it shows up here too.
+    """
+    try:
+        threshold = marker_path(skill_dir).stat().st_mtime_ns + _CLOCK_TICK_NS
+        if os.stat(skill_dir).st_mtime_ns > threshold:
+            return True
+    except OSError:
+        return True
+    pending = [str(skill_dir)]
+    try:
+        while pending:
+            # scandir hands back the stat it already read, so walking a copy
+            # costs one directory read rather than a stat per file.
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.name == MARKER_FILENAME:
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime_ns > threshold:
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+    except OSError:
+        return True
+    return False
+
+
 def _edited_since_written(skill_dir: Path) -> bool:
     """True when a copy says something skill-bridge did not write into it.
 
     A generated copy that still matches the fingerprint in its marker is
     untouched output, so it cannot be the copy somebody edited. A copy with no
     marker, or one too old to carry a fingerprint, is authored by hand here.
+    Nothing is read unless the copy has entries newer than its marker, so
+    copies nobody touched cost a directory read, not a fingerprint.
     """
+    if not _written_since_marker(skill_dir):
+        return False
     output_sha = read_marker(skill_dir).get("output-sha")
     if not output_sha:
+        # No marker at all, or one too old to carry a fingerprint.
         return True
     try:
         return tree_hash(skill_dir) != output_sha
@@ -212,13 +262,11 @@ def _duplicate_note(
     """
     if _edited_since_written(chosen[1]):
         return None
-    chosen_real = os.path.realpath(chosen[1])
     edited = sorted(
         {
             loc.format.value
             for loc, skill_dir in candidates
-            if os.path.realpath(skill_dir) != chosen_real
-            and _edited_since_written(skill_dir)
+            if skill_dir != chosen[1] and _edited_since_written(skill_dir)
         }
     )
     if not edited:
