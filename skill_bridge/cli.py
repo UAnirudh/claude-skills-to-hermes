@@ -1681,6 +1681,13 @@ def watch_cmd(profile: str | None, config: Path | None, debounce: float) -> None
     def on_error(exc):
         console.print(f"[red]Sync failed:[/red] {exc}")
 
+    def on_prune(removed):
+        for item in removed:
+            console.print(
+                f"[red]Removed[/red] {item.skill_name} "
+                f"({item.target_format.value}) [dim]{item.reason}[/dim]"
+            )
+
     try:
         watch_from_config(
             profile_name=profile,
@@ -1688,6 +1695,7 @@ def watch_cmd(profile: str | None, config: Path | None, debounce: float) -> None
             debounce_seconds=debounce,
             on_sync=on_sync,
             on_error=on_error,
+            on_prune=on_prune,
         )
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")

@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.models import ConversionResult
+from skill_bridge.prune import RemovalItem, apply_removals, plan_removals
 from skill_bridge.sync import (
     profile_sources,
     sources_include_targets,
@@ -26,6 +28,9 @@ WATCHED_SUFFIXES = {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".toml"}
 #: watchdog reports plain reads too. Reacting to those makes a sync trigger
 #: itself, because syncing reads the source SKILL.md (infinite loop).
 WRITE_EVENT_TYPES = {"created", "modified", "moved", "deleted"}
+
+#: A path that went away. A generated copy elsewhere may now be an orphan.
+REMOVAL_EVENT_TYPES = {"deleted", "moved"}
 
 
 def _try_watchdog():
@@ -196,11 +201,13 @@ class SkillWatchHandler:
         debounce_seconds: float = 1.0,
         on_sync=None,
         on_error=None,
+        on_prune=None,
     ) -> None:
         self.profile = profile
         self.debounce_seconds = debounce_seconds
         self.on_sync = on_sync
         self.on_error = on_error
+        self.on_prune = on_prune
         self.last_error: Exception | None = None
         self._last_run = 0.0
         self._pending = False
@@ -226,11 +233,43 @@ class SkillWatchHandler:
                 return location, skill_dir
         return None
 
+    def prune(self) -> list[RemovalItem]:
+        """Delete generated copies whose source was deleted or renamed.
+
+        ``sync`` refreshes copies but never deletes, so a skill removed in one
+        harness would otherwise live on in every other one. This is the same
+        guarded plan ``sync --prune`` runs: a copy is a candidate only when its
+        marker records a source that is provably gone, so a hand-written skill
+        is never touched.
+        """
+        removed = apply_removals(
+            plan_removals(self.profile.targets, stale_only=True).items
+        )
+        if removed:
+            self._report(self.on_prune, removed)
+        return removed
+
     def _sync(self, paths: list[Path]) -> list[ConversionResult]:
-        """Sync the changed skills, or everything when that is not possible."""
-        changed = [self._changed_skill(path) for path in paths]
+        """Prune what a removal orphaned, then sync as usual.
+
+        The sync after a prune is not optional: a skill deleted from one source
+        harness can still be held by another, and the copies the prune removed
+        have to be rebuilt from it. A profile left with nothing to import is the
+        expected end state of deleting the last skill, so it stays quiet.
+        """
+        present = [path for path in paths if path.exists()]
+        if len(present) != len(paths):
+            self.prune()
+        changed = [self._changed_skill(path) for path in present]
         if not changed or any(item is None for item in changed):
-            return sync_profile(self.profile)
+            try:
+                return sync_profile(self.profile)
+            except FileNotFoundError:
+                if not _sources_exist(self.profile):
+                    raise
+                # The sources are there, they just hold nothing after the
+                # removal: that is the end state of deleting the last skill.
+                return []
 
         results: list[ConversionResult] = []
         seen: set[str] = set()
@@ -285,7 +324,7 @@ class SkillWatchHandler:
         reason: str = "change",
         *,
         force: bool = False,
-        changed_path: Path | str | None = None,
+        changed_paths: Iterable[Path | str] = (),
     ) -> None:
         """Sync once, unless one is already running or the debounce holds it.
 
@@ -293,8 +332,7 @@ class SkillWatchHandler:
         is already running is never started a second time: an event that
         arrives mid-sync is remembered and run once afterwards instead.
         """
-        if changed_path is not None:
-            self._pending_paths.append(Path(changed_path))
+        self._pending_paths.extend(Path(path) for path in changed_paths)
         if not self._sync_lock.acquire(blocking=False):
             self._pending = True
             return
@@ -336,12 +374,54 @@ class SkillWatchHandler:
             self.trigger("debounced")
 
 
+def _sources_exist(profile: SyncProfile) -> bool:
+    """Whether the profile still names a source directory that exists.
+
+    It separates "the last skill was deleted" from "nothing is configured":
+    both leave a sync with nothing to convert, but only the first is the
+    expected end state of a removal.
+    """
+    locations = profile_sources(profile) if profile.auto_sources else (
+        profile.sources or ([profile.source] if profile.source else [])
+    )
+    return any(location.path.is_dir() for location in locations)
+
+
+def dispatch_event(handler: SkillWatchHandler, roots: _RootWatcher, event) -> None:
+    """Route one watchdog event: forget dead roots, prune and sync a removal.
+
+    A skill folder is a directory, so deleting or renaming one arrives as a
+    directory event; those used to be dropped after the root bookkeeping, which
+    left the copies it generated in the other harnesses behind.
+    """
+    event_type = getattr(event, "event_type", "")
+    src = str(getattr(event, "src_path", ""))
+    moved_to = str(getattr(event, "dest_path", "") or "")
+    if getattr(event, "is_directory", False):
+        if event_type in REMOVAL_EVENT_TYPES:
+            # Deleting or moving a watched root takes its kernel watch with it,
+            # and nothing from there is reported again. Forget it now, so the
+            # next rescan re-arms it if the directory comes back.
+            roots.forget(src)
+            handler.trigger(
+                Path(src).name,
+                changed_paths=[src, moved_to] if moved_to else [src],
+            )
+        return
+    if handler.should_react(event):
+        handler.trigger(
+            Path(src).name,
+            changed_paths=[src, moved_to] if moved_to else [src],
+        )
+
+
 def watch_profile(
     profile: SyncProfile,
     *,
     debounce_seconds: float = 1.0,
     on_sync=None,
     on_error=None,
+    on_prune=None,
 ) -> None:
     """Block and watch every source directory until interrupted."""
     if not profile.targets:
@@ -354,20 +434,12 @@ def watch_profile(
         debounce_seconds=debounce_seconds,
         on_sync=on_sync,
         on_error=on_error,
+        on_prune=on_prune,
     )
 
     class Handler(FileSystemEventHandler):
         def on_any_event(self, event) -> None:
-            if getattr(event, "is_directory", False):
-                # Deleting or moving a watched root takes its kernel watch with
-                # it, and nothing from there is reported again. Forget it now,
-                # so the next rescan re-arms it if the directory comes back.
-                if getattr(event, "event_type", "") in {"deleted", "moved"}:
-                    roots.forget(str(event.src_path))
-                return
-            if handler.should_react(event):
-                changed = str(event.src_path)
-                handler.trigger(Path(changed).name, changed_path=changed)
+            dispatch_event(handler, roots, event)
 
     events = Handler()
     observer = Observer()
@@ -420,6 +492,7 @@ def watch_from_config(
     debounce_seconds: float = 1.0,
     on_sync=None,
     on_error=None,
+    on_prune=None,
 ) -> None:
     config = load_config(config_path)
     profile = config.get_profile(profile_name)
@@ -430,4 +503,5 @@ def watch_from_config(
         debounce_seconds=debounce_seconds,
         on_sync=on_sync,
         on_error=on_error,
+        on_prune=on_prune,
     )

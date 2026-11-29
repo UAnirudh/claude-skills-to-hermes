@@ -432,6 +432,121 @@ def test_a_harness_installed_mid_watch_becomes_a_target_too(home, monkeypatch):
         assert (global_skill_root(fmt) / "brand-new" / "SKILL.md").is_file()
 
 
+def test_deleting_a_skill_removes_the_copies_it_generated(home):
+    """A deleted source must not leave generated copies in other harnesses.
+
+    `sync` refreshes copies but never deletes, so without a prune the skill
+    stayed everywhere until someone ran `sync --prune` by hand. A hand-written
+    skill has no marker proving where it came from, so it is never a candidate.
+    """
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    write_skill(claude, "doomed")
+    write_skill(hermes, "native")
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+    handler = watch.SkillWatchHandler(profile, debounce_seconds=0)
+    handler.trigger("startup", force=True)
+    assert (hermes / "doomed" / "SKILL.md").is_file()
+
+    shutil.rmtree(claude / "doomed")
+    handler.trigger("deleted", changed_paths=[claude / "doomed"])
+
+    assert not (hermes / "doomed").exists()
+    assert (hermes / "native" / "SKILL.md").is_file()
+
+
+def test_renaming_a_skill_replaces_its_copies_with_the_new_name(home):
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    old = write_skill(claude, "old-name")
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+    handler = watch.SkillWatchHandler(profile, debounce_seconds=0)
+    handler.trigger("startup", force=True)
+    assert (hermes / "old-name" / "SKILL.md").is_file()
+
+    new = claude / "new-name"
+    old.rename(new)
+    (new / "SKILL.md").write_text(
+        "---\nname: new-name\ndescription: Renamed while watched.\n---\n\n# New\n",
+        encoding="utf-8",
+    )
+
+    handler.trigger("moved", changed_paths=[old, new])
+
+    assert not (hermes / "old-name").exists()
+    assert (hermes / "new-name" / "SKILL.md").is_file()
+
+
+def test_a_pruned_copy_comes_back_from_a_surviving_harness(home):
+    """A prune is followed by the normal sync, so a copy another source still
+    backs is rebuilt from it instead of vanishing with the deleted copy."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    cursor = global_skill_root(AgentFormat.CURSOR)
+    write_skill(claude, "demo")
+    write_skill(hermes, "demo")
+    (hermes / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: The surviving copy.\n---\n\n# Surviving\n",
+        encoding="utf-8",
+    )
+    profile = SyncProfile(
+        name="two-sources",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CURSOR, path=cursor)],
+    )
+    handler = watch.SkillWatchHandler(profile, debounce_seconds=0)
+    handler.trigger("startup", force=True)
+    synced = cursor / "demo" / "SKILL.md"
+    assert "Surviving" not in synced.read_text(encoding="utf-8")  # Claude came first
+
+    shutil.rmtree(claude / "demo")
+    handler.trigger("deleted", changed_paths=[claude / "demo"])
+
+    assert synced.is_file()
+    assert "Surviving" in synced.read_text(encoding="utf-8")
+    assert handler.last_error is None
+
+
+def test_a_deleted_skill_folder_is_reported_as_a_removal(home):
+    """A skill folder is a directory event, which used to be dropped."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    global_skill_root(AgentFormat.HERMES).mkdir(parents=True, exist_ok=True)
+    write_skill(claude, "doomed")
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+    removed: list[str] = []
+    handler = watch.SkillWatchHandler(
+        profile,
+        debounce_seconds=0,
+        on_prune=lambda items: removed.extend(item.skill_name for item in items),
+    )
+    roots = watch._RootWatcher(FakeObserver(), object(), profile)
+    roots.refresh()
+    handler.trigger("startup", force=True)
+    assert (hermes / "doomed" / "SKILL.md").is_file()
+
+    shutil.rmtree(claude / "doomed")
+    watch.dispatch_event(
+        handler,
+        roots,
+        FakeEvent("deleted", str(claude / "doomed"), is_directory=True),
+    )
+
+    assert removed == ["doomed"]
+    assert not (hermes / "doomed").exists()
+    # Deleting the only skill leaves nothing to sync; that is not a failure.
+    assert handler.last_error is None
+
+
 def test_sync_own_writes_do_not_retrigger_the_watch(home):
     """Fanning a change out must not feed the writes back in as new changes."""
     write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "fan-out")
@@ -479,7 +594,7 @@ def test_edit_in_any_watched_harness_fans_out_from_that_harness(home):
     handler = watch.SkillWatchHandler(profile, debounce_seconds=0)
     assert handler.should_react(FakeEvent("modified", str(skill_md)))
 
-    handler.trigger("SKILL.md", changed_path=skill_md)
+    handler.trigger("SKILL.md", changed_paths=[skill_md])
 
     for fmt in (AgentFormat.CLAUDE_CODE, AgentFormat.HERMES):
         copied = global_skill_root(fmt) / "fan-out" / "SKILL.md"

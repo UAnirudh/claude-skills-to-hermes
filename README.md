@@ -407,7 +407,11 @@ demo (hermes)  .hermes/skills/demo
 ## Watching
 
 `skill-bridge watch` re-syncs whenever a source changes, and it is built to
-keep running. An event that arrives while a sync is still going is coalesced
+keep running. A skill you delete or rename in one harness is removed from the
+others too: `watch` runs the same guarded prune as `sync --prune`, so only a
+copy skill-bridge generated whose recorded source is provably gone is deleted,
+and a hand-written skill is never touched (copies orphaned while nothing was
+watching still need `sync --prune`). An event that arrives while a sync is still going is coalesced
 into one follow-up pass rather than starting a second sync in another thread; a
 callback that raises — printing to a closed pipe, say — ends that one report
 instead of the watch; and a source folder that is deleted and recreated
