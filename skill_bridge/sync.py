@@ -201,7 +201,8 @@ def _edited_since_generated(skill_dir: Path) -> bool:
 
     This reads every file, which is the right price where choosing wrong would
     discard an edit; `_maybe_edited_since_generated` is the cheap check for
-    callers that only warn.
+    callers that only warn. Ordering the copies that pass is `newest_copy`'s
+    job.
     """
     output_sha = read_marker(skill_dir).get("output-sha")
     if not output_sha:
@@ -225,27 +226,54 @@ def _maybe_edited_since_generated(skill_dir: Path) -> bool:
     return _edited_since_generated(skill_dir)
 
 
+def _newest_write_ns(skill_dir: Path) -> int:
+    """The latest modification time of any file in a copy.
+
+    ``SKILL.md`` alone cannot order two edited copies: a copy changed only in a
+    reference file keeps its entry file's timestamp, so it would lose to one
+    whose ``SKILL.md`` happens to be newer even though it is the copy somebody
+    touched last. The marker is skipped for the same reason `tree_hash` skips
+    it: it is written by sync itself and says nothing about the content.
+
+    Directories are walked but not counted: a directory's timestamp moves
+    whenever its entries do, so it would let the folder a sync just wrote
+    outweigh a file somebody edited a moment earlier.
+    """
+    latest = -1
+    pending = [str(skill_dir)]
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.name == MARKER_FILENAME:
+                        continue
+                    stat = entry.stat(follow_symlinks=False)
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    else:
+                        latest = max(latest, stat.st_mtime_ns)
+    except OSError:
+        return -1
+    return latest
+
+
 def newest_copy(
     candidates: list[tuple[SkillLocation, Path]],
 ) -> tuple[SkillLocation, Path]:
-    """The copy edited last, judged by ``SKILL.md``'s modification time.
+    """The copy edited last, judged by the newest write anywhere in it.
 
     Untouched copies skill-bridge generated are not candidates: their fresh
     timestamp is this sync's own output, not a change, and letting it win would
     overwrite the very edit this chooser exists to keep. Edited means the copy's
     content differs from the fingerprint in its marker, so an editor that puts
-    the old file time back cannot make an edit look untouched. With nothing
-    edited, the first copy wins, which is the plain behaviour.
+    the old file time back cannot make an edit look untouched, and the file that
+    was edited need not be ``SKILL.md``. With nothing edited, the first copy
+    wins, which is the plain behaviour.
     """
-
-    def written(skill_dir: Path) -> int:
-        try:
-            return (skill_dir / "SKILL.md").stat().st_mtime_ns
-        except OSError:
-            return -1
-
     edited = [c for c in candidates if _edited_since_generated(c[1])]
-    return max(edited or candidates[:1], key=lambda candidate: written(candidate[1]))
+    return max(
+        edited or candidates[:1], key=lambda candidate: _newest_write_ns(candidate[1])
+    )
 
 
 def _pick_copy(

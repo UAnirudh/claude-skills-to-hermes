@@ -180,11 +180,13 @@ skill-bridge sync --prefer hermes    # ...or take the copy in a harness you name
 Two harnesses can hold a skill of the same name. By default `sync` reads the
 first one in the profile's source order, so an edit made in the other harness
 is what gets overwritten. `--newest` reads the copy you edited, picking the one
-whose `SKILL.md` was modified most recently among the copies that actually
-changed — a copy Skill Bridge generated and nobody has touched since is not a
-candidate, so its fresh timestamp cannot beat your edit. Whether a copy was
-edited is judged by its contents, not its timestamps, so an editor that puts the
-old file time back cannot hide an edit from `--newest`. `--prefer <harness>`
+written to most recently among the copies that actually changed — the newest
+write anywhere in the copy counts, so editing a reference file is as good as
+editing `SKILL.md`. A copy Skill Bridge generated and nobody has touched since
+is not a candidate, so its fresh timestamp cannot beat your edit. Whether a copy
+was edited is judged by its contents, not its timestamps, so an editor that
+puts the old file time back cannot hide an edit from `--newest`.
+`--prefer <harness>`
 reads the copy in that harness. Either flag only changes which copy is read;
 everything is still written to the profile's targets. When a copy someone edited
 would lose to one nobody touched, `sync` says so, names the harness it read and

@@ -275,6 +275,38 @@ def test_newest_sees_an_edit_that_kept_the_file_times(tmp_path):
     assert "## Edited" in _synced_skill(target)
 
 
+def test_newest_weighs_an_edit_outside_skill_md(tmp_path):
+    """The copy written to last wins, even when its SKILL.md is the older one."""
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    _mark_generated(_write_copy(claude, "demo", "claude copy", seen_at=_EARLY))
+    _mark_generated(_write_copy(hermes, "demo", "hermes copy", seen_at=_EARLY))
+    profile = SyncProfile(
+        name="test",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=tmp_path / "target")],
+    )
+
+    # Both copies were edited after the sync wrote them: one in its entry file,
+    # the other in a reference file, and later still.
+    claude_entry = claude / "demo" / "SKILL.md"
+    claude_entry.write_text(
+        claude_entry.read_text(encoding="utf-8") + "\n## Edited\n", encoding="utf-8"
+    )
+    os.utime(claude_entry, ns=(_LATER, _LATER))
+    hermes_reference = hermes / "demo" / "reference.md"
+    hermes_reference.write_text("hand written\n", encoding="utf-8")
+    os.utime(hermes_reference, ns=(_LATER + 5_000_000_000,) * 2)
+    # SKILL.md's timestamp alone would hand this to the other copy.
+    assert (hermes / "demo" / "SKILL.md").stat().st_mtime_ns < _LATER
+
+    sync_profile(profile, pick=newest_copy)
+
+    assert "hermes copy" in _synced_skill(profile.targets[0].path)
+
+
 def test_prefer_takes_the_named_harness_even_when_it_is_older(tmp_path):
     profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
 
