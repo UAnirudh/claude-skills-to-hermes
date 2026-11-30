@@ -182,11 +182,16 @@ first one in the profile's source order, so an edit made in the other harness
 is what gets overwritten. `--newest` reads the copy you edited, picking the one
 whose `SKILL.md` was modified most recently among the copies that actually
 changed — a copy Skill Bridge generated and nobody has touched since is not a
-candidate, so its fresh timestamp cannot beat your edit. `--prefer <harness>`
+candidate, so its fresh timestamp cannot beat your edit. Whether a copy was
+edited is judged by its contents, not its timestamps, so an editor that puts the
+old file time back cannot hide an edit from `--newest`. `--prefer <harness>`
 reads the copy in that harness. Either flag only changes which copy is read;
 everything is still written to the profile's targets. When a copy someone edited
 would lose to one nobody touched, `sync` says so, names the harness it read and
-the two flags that change that.
+the two flags that change that. That warning is best-effort: it only looks at
+copies holding something newer than the marker Skill Bridge left (otherwise every
+`install --all` sync would fingerprint every shared skill), so an edit that also
+restored the old file times goes unmentioned — `--newest` still picks it up.
 
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those

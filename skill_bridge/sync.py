@@ -156,24 +156,18 @@ def prefer_harness(fmt: AgentFormat) -> SourcePick:
     return pick
 
 
-#: File times can be rounded to the system clock's tick, which on Windows is
-#: about 16 ms, so a copy written and marked in one tick has entries the same
-#: age as its marker. Anything this close to the marker is treated as part of
-#: writing the copy rather than a later edit.
-_CLOCK_TICK_NS = 50_000_000
-
-
 def _written_since_marker(skill_dir: Path) -> bool:
     """Whether anything in a copy may be newer than the marker beside it.
 
-    The marker is written once the copy is complete, so an untouched copy has
-    nothing newer than it. Checking that reads directory entries instead of
-    every file, which keeps a sync over a wide ``install --all`` profile from
-    fingerprinting every copy the harnesses share. A deletion moves the
-    directory's timestamp, so it shows up here too.
+    The marker is written once the copy is complete, from the same clock as
+    the files, so an untouched copy has nothing *strictly* newer than it and
+    writing a copy never makes it look edited. Checking that reads directory
+    entries instead of every file, which keeps a sync over a wide
+    ``install --all`` profile from fingerprinting every copy the harnesses
+    share. A deletion moves the directory's timestamp, so it shows up here too.
     """
     try:
-        threshold = marker_path(skill_dir).stat().st_mtime_ns + _CLOCK_TICK_NS
+        threshold = marker_path(skill_dir).stat().st_mtime_ns
         if os.stat(skill_dir).st_mtime_ns > threshold:
             return True
     except OSError:
@@ -196,25 +190,39 @@ def _written_since_marker(skill_dir: Path) -> bool:
     return False
 
 
-def _edited_since_written(skill_dir: Path) -> bool:
+def _edited_since_generated(skill_dir: Path) -> bool:
     """True when a copy says something skill-bridge did not write into it.
 
-    A generated copy that still matches the fingerprint in its marker is
-    untouched output, so it cannot be the copy somebody edited. A copy with no
-    marker, or one too old to carry a fingerprint, is authored by hand here.
-    Nothing is read unless the copy has entries newer than its marker, so
-    copies nobody touched cost a directory read, not a fingerprint.
+    Compares content fingerprints, so an edit counts even when it kept the old
+    file times. A generated copy that still matches the fingerprint in its
+    marker is untouched output, so it cannot be the copy somebody edited. A
+    copy with no marker, or one too old to carry a fingerprint, is authored by
+    hand here.
+
+    This reads every file, which is the right price where choosing wrong would
+    discard an edit; `_maybe_edited_since_generated` is the cheap check for
+    callers that only warn.
     """
-    if not _written_since_marker(skill_dir):
-        return False
     output_sha = read_marker(skill_dir).get("output-sha")
     if not output_sha:
-        # No marker at all, or one too old to carry a fingerprint.
         return True
     try:
         return tree_hash(skill_dir) != output_sha
     except OSError:
         return True
+
+
+def _maybe_edited_since_generated(skill_dir: Path) -> bool:
+    """`_edited_since_generated` for a copy something may have written to.
+
+    Nothing is fingerprinted unless an entry is newer than the marker, so the
+    copies nobody touched cost a directory read instead of every byte. An edit
+    that put the old file time back is invisible to this check; `--newest`
+    compares content and still sees it.
+    """
+    if not _written_since_marker(skill_dir):
+        return False
+    return _edited_since_generated(skill_dir)
 
 
 def newest_copy(
@@ -224,8 +232,10 @@ def newest_copy(
 
     Untouched copies skill-bridge generated are not candidates: their fresh
     timestamp is this sync's own output, not a change, and letting it win would
-    overwrite the very edit this chooser exists to keep. With nothing edited,
-    the first copy wins, which is the plain behaviour.
+    overwrite the very edit this chooser exists to keep. Edited means the copy's
+    content differs from the fingerprint in its marker, so an editor that puts
+    the old file time back cannot make an edit look untouched. With nothing
+    edited, the first copy wins, which is the plain behaviour.
     """
 
     def written(skill_dir: Path) -> int:
@@ -234,7 +244,7 @@ def newest_copy(
         except OSError:
             return -1
 
-    edited = [c for c in candidates if _edited_since_written(c[1])]
+    edited = [c for c in candidates if _edited_since_generated(c[1])]
     return max(edited or candidates[:1], key=lambda candidate: written(candidate[1]))
 
 
@@ -259,14 +269,18 @@ def _duplicate_note(
     ``install --all`` profile, and copies nobody has touched are equal, so
     reporting the choice every run would be noise. The case worth a line is
     exactly the one where a copy somebody changed loses to one nobody did.
+
+    A warning can afford to look only where something is newer than the marker
+    (see `_maybe_edited_since_generated`), which is what keeps this check off
+    the wide ``install --all`` path; `--newest` is the safe way out of it.
     """
-    if _edited_since_written(chosen[1]):
+    if _maybe_edited_since_generated(chosen[1]):
         return None
     edited = sorted(
         {
             loc.format.value
             for loc, skill_dir in candidates
-            if skill_dir != chosen[1] and _edited_since_written(skill_dir)
+            if skill_dir != chosen[1] and _maybe_edited_since_generated(skill_dir)
         }
     )
     if not edited:

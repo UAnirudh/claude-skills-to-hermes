@@ -17,6 +17,8 @@ from skill_bridge.config import (
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import tree_hash, write_marker
 from skill_bridge.sync import (
+    _edited_since_generated,
+    _written_since_marker,
     newest_copy,
     prefer_harness,
     reverse_convert,
@@ -185,6 +187,13 @@ def _edit_later(path: Path, text: str) -> None:
     os.utime(path, ns=(later, later))
 
 
+def _edit_keeping_times(path: Path, text: str) -> None:
+    """Write a file and put its old timestamp back, as some editors do."""
+    seen_at = path.stat().st_mtime_ns
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, ns=(seen_at, seen_at))
+
+
 def _mark_generated(skill_dir: Path, *, edited: bool = False) -> None:
     """Give a copy the marker a sync writes, and optionally edit it after."""
     write_marker(
@@ -255,6 +264,17 @@ def test_the_newest_choice_follows_a_later_edit(tmp_path):
     assert "edited again" in _synced_skill(target)
 
 
+def test_newest_sees_an_edit_that_kept_the_file_times(tmp_path):
+    """The choice goes by content, so a restored timestamp cannot lose an edit."""
+    profile, target = _shared_generated_profile(tmp_path)
+    entry = tmp_path / "hermes" / "demo" / "SKILL.md"
+    _edit_keeping_times(entry, entry.read_text(encoding="utf-8") + "\n## Edited\n")
+
+    sync_profile(profile, pick=newest_copy)
+
+    assert "## Edited" in _synced_skill(target)
+
+
 def test_prefer_takes_the_named_harness_even_when_it_is_older(tmp_path):
     profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
 
@@ -279,6 +299,23 @@ def test_a_shared_name_with_no_edits_is_not_reported(tmp_path):
 
     assert results
     assert not [w for result in results for w in result.warnings if "'demo'" in w]
+
+
+def test_a_copy_sync_just_wrote_does_not_look_edited(tmp_path):
+    """What keeps the warning's timestamp gate out of every wide sync."""
+    source = tmp_path / "source"
+    _write_copy(source, "demo", "generated copy", seen_at=_EARLY)
+    profile = SyncProfile(
+        name="test",
+        source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=source),
+        targets=[SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "target")],
+    )
+
+    sync_profile(profile)
+
+    copy = tmp_path / "target" / "demo"
+    assert not _written_since_marker(copy)
+    assert not _edited_since_generated(copy)
 
 
 def test_an_edit_losing_to_an_untouched_copy_is_reported(tmp_path):
