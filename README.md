@@ -215,7 +215,10 @@ it until it is resolved. Once you resolve one by hand, the next plain `sync`
 merges that copy with the other harnesses' copies instead of writing over
 their edits, so a resolution propagates without costing anybody work. That
 merge is reported (`combined … without --merge`), because a run nobody asked
-to combine copies should not read like an ordinary fan-out.
+to combine copies should not read like an ordinary fan-out. A project and a
+global copy of one harness share a format name, so those are named by scope
+(`claude-code (project)` + `claude-code (global)`) rather than reading as one
+copy.
 
 `sync --all-profiles` runs every profile in the config in turn — the
 `auto-import` one `install` wrote plus any of your own — each under the

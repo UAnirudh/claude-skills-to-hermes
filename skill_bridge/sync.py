@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -455,6 +456,23 @@ def _format_of(skill_dir: Path) -> AgentFormat | None:
         return None
 
 
+def _copy_names(locations: list[SkillLocation]) -> list[str]:
+    """Name the copies a merge read, adding scope where the harness repeats.
+
+    A project copy and a global copy of one format are two copies of the skill,
+    but both are called "claude-code". A note built from the format names alone
+    would collapse them into one and read as if the merge had combined a copy
+    with itself.
+    """
+    formats = Counter(loc.format.value for loc in locations)
+    return [
+        f"{loc.format.value} ({loc.scope})"
+        if formats[loc.format.value] > 1
+        else loc.format.value
+        for loc in locations
+    ]
+
+
 def _merge_candidates(
     slug: str, candidates: list[tuple[SkillLocation, Path]], stage: Path | None
 ) -> tuple[_ChosenCopy | None, str | None]:
@@ -490,7 +508,7 @@ def _merge_candidates(
         return None, f"no readable baseline for {location.format.value}"
     merged, provenance = accumulator, baseline[1]
 
-    merged_from = [location.format.value]
+    read_from = [location]
     conflicts: dict[str, str] = {}
     for index, (other_location, other_dir) in enumerate(ordered[1:]):
         other = _read_comparable(other_dir, location.format, stage, index)
@@ -505,7 +523,7 @@ def _merge_candidates(
         )
         merged = outcome.files
         conflicts.update(outcome.conflicts)
-        merged_from.append(other_location.format.value)
+        read_from.append(other_location)
 
     staged = stage / slug
     _write_tree(staged, merged)
@@ -520,7 +538,7 @@ def _merge_candidates(
             location=SkillLocation(format=location.format, path=stage, scope="custom"),
             skill_dir=staged,
             provenance=provenance,
-            merged_from=merged_from,
+            merged_from=_copy_names(read_from),
             conflicts=conflicts,
         ),
         None,

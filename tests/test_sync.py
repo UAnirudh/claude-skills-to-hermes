@@ -816,6 +816,54 @@ def test_a_plain_sync_says_it_combined_copies(tmp_path):
         assert "<<<<<<<" not in synced
 
 
+def test_a_combined_note_names_the_scope_of_two_copies_of_one_format(tmp_path):
+    """A project and a global copy of one harness are two copies, not one."""
+    _, (project, global_copy) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.CLAUDE_CODE
+    )
+    locations = [
+        SkillLocation(
+            format=AgentFormat.CLAUDE_CODE, path=project.parent, scope="project"
+        ),
+        SkillLocation(
+            format=AgentFormat.CLAUDE_CODE, path=global_copy.parent, scope="global"
+        ),
+    ]
+    both = SyncProfile(name="both", sources=locations, targets=locations)
+    _replace_text(
+        project / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, project's version.",
+    )
+    _replace_text(
+        global_copy / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, global version.",
+    )
+    # A clean merge leaves both copies saying a merge wrote them.
+    sync_profile(both, merge=True)
+    # Both are edited again, so the plain sync has two copies to combine.
+    _replace_text(
+        project / "SKILL.md",
+        "Second paragraph of the body.",
+        "Second paragraph, later in project.",
+    )
+    _replace_text(
+        global_copy / "SKILL.md",
+        "description: origin copy",
+        "description: global after the merge",
+    )
+
+    results = sync_profile(both)
+
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    note = notes[0]
+    assert "claude-code (project)" in note, note
+    assert "claude-code (global)" in note, note
+    assert "without --merge" in note
+
+
 def test_a_merge_written_copy_alone_fans_out_without_merging(tmp_path):
     """Nothing else was edited, so the copy syncs plainly and writes no markers."""
     _, (claude, hermes) = _generated_copies(
