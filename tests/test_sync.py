@@ -443,3 +443,85 @@ def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
     )
     assert both.exit_code == 2
     assert "not both" in both.output
+
+
+def test_cli_sync_all_profiles_syncs_each_profile(tmp_path):
+    one, two = tmp_path / "one", tmp_path / "two"
+    _write_copy(one, "from-one", "first profile", seen_at=_EARLY)
+    _write_copy(two, "from-two", "second profile", seen_at=_EARLY)
+    targets = {"one": tmp_path / "target-one", "two": tmp_path / "target-two"}
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "one",
+                "profiles": {
+                    name: {
+                        "sources": [{"format": "claude-code", "path": str(root)}],
+                        "targets": [
+                            {"format": "hermes", "path": str(targets[name])}
+                        ],
+                    }
+                    for name, root in (("one", one), ("two", two))
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--all-profiles"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Profile: one" in result.output
+    assert "Profile: two" in result.output
+    assert (targets["one"] / "from-one" / "SKILL.md").is_file()
+    assert (targets["two"] / "from-two" / "SKILL.md").is_file()
+
+    both = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--profile", "one", "--all-profiles"]
+    )
+    assert both.exit_code == 2
+    assert "not both" in both.output
+
+
+def test_cli_sync_all_profiles_finishes_the_rest_when_one_fails(tmp_path):
+    good = tmp_path / "good"
+    _write_copy(good, "kept", "good profile", seen_at=_EARLY)
+    target_good = tmp_path / "target-good"
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "broken",
+                "profiles": {
+                    "broken": {
+                        "sources": [
+                            {
+                                "format": "claude-code",
+                                "path": str(tmp_path / "missing"),
+                            }
+                        ],
+                        "targets": [
+                            {"format": "hermes", "path": str(tmp_path / "t1")}
+                        ],
+                    },
+                    "good": {
+                        "sources": [{"format": "claude-code", "path": str(good)}],
+                        "targets": [
+                            {"format": "hermes", "path": str(target_good)}
+                        ],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--all-profiles"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert (target_good / "kept" / "SKILL.md").is_file()

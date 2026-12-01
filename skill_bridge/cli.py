@@ -1506,13 +1506,20 @@ def reverse_cmd(
     help="With duplicate skill names: sync the copy edited most recently",
 )
 @click.option(
+    "--all-profiles",
+    is_flag=True,
+    help="Sync every profile in the config, in turn",
+)
+@click.option(
     "--lock-timeout",
     type=float,
     default=DEFAULT_LOCK_WAIT,
     show_default=True,
     help="Seconds to wait for another run holding the profile lock",
 )
+@click.pass_context
 def sync_cmd(
+    ctx: click.Context,
     profile: str | None,
     config: Path | None,
     skill_name: str | None,
@@ -1520,6 +1527,7 @@ def sync_cmd(
     dry_run: bool,
     prefer: str | None,
     newest: bool,
+    all_profiles: bool,
     lock_timeout: float,
 ) -> None:
     """Sync skills using skill-bridge.yaml profile (sources -> all targets)."""
@@ -1527,6 +1535,38 @@ def sync_cmd(
         raise click.UsageError("--dry-run only applies together with --prune")
     if prefer and newest:
         raise click.UsageError("Use --prefer <harness> or --newest, not both")
+    if all_profiles:
+        if profile:
+            raise click.UsageError("Use --profile NAME or --all-profiles, not both")
+        try:
+            names = list(load_config(config).profiles)
+        except FileNotFoundError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise SystemExit(1) from exc
+        if not names:
+            console.print("[red]No profiles in the config to sync[/red]")
+            raise SystemExit(1)
+        failed = False
+        for name in names:
+            try:
+                ctx.invoke(
+                    sync_cmd,
+                    profile=name,
+                    config=config,
+                    skill_name=skill_name,
+                    prune=prune,
+                    dry_run=dry_run,
+                    prefer=prefer,
+                    newest=newest,
+                    lock_timeout=lock_timeout,
+                )
+            except SystemExit as exc:
+                # One profile failing must not leave the rest unsynced, but it
+                # still has to reach the exit code.
+                failed = failed or bool(exc.code)
+        if failed:
+            raise SystemExit(1)
+        return
 
     try:
         cfg = load_config(config)

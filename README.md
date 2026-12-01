@@ -195,6 +195,11 @@ copies holding something newer than the marker Skill Bridge left (otherwise ever
 `install --all` sync would fingerprint every shared skill), so an edit that also
 restored the old file times goes unmentioned — `--newest` still picks it up.
 
+`sync --all-profiles` runs every profile in the config in turn — the
+`auto-import` one `install` wrote plus any of your own — each under the
+profile's own lock. A profile that fails is reported and the rest still run;
+exit code 1 says at least one did.
+
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those
 copies using the `.skill-bridge.json` marker to prove where each one came
@@ -428,7 +433,9 @@ again as soon as it reappears, with a sync for whatever arrived while it was
 gone. If the operating system refuses or loses the watch (inotify limits), it
 says so and exits 1 instead of sleeping while nothing is watched. Ctrl+C stops
 it, and the observer thread is always released, even when a sync or a callback
-failed.
+failed. Editing `skill-bridge.yaml` while it runs is picked up within a couple
+of seconds: targets and sources added, changed or removed apply and a sync runs,
+while a file caught mid-save is ignored until it parses again.
 
 ## Reverse conversion
 
@@ -462,7 +469,7 @@ skill-bridge validate <skill-dir> [--harness <fmt> [--fail-on-lossy]]
 skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
-skill-bridge sync [--profile NAME] [--skill NAME] [--prune [--dry-run]] [--lock-timeout S]
+skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune [--dry-run]] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]

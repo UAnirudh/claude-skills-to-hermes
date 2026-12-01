@@ -367,6 +367,84 @@ def test_watch_from_config_with_install_written_config(home, tmp_path, monkeypat
     assert observer.scheduled == [str(global_skill_root(AgentFormat.COPILOT))]
 
 
+def _write_config(config_path: Path, *targets: AgentFormat) -> None:
+    lines = [
+        "default_profile: auto-import",
+        "profiles:",
+        "  auto-import:",
+        "    sources: auto",
+        "    targets:",
+    ]
+    for fmt in targets:
+        lines.append(f"      - format: {fmt.value}")
+        lines.append(f"        path: {global_skill_root(fmt)}")
+    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_a_config_edit_reaches_a_running_watch(home, tmp_path, monkeypatch):
+    """Adding a target to skill-bridge.yaml must not need a watch restart."""
+    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "demo")
+    hermes = global_skill_root(AgentFormat.HERMES)
+    cursor = global_skill_root(AgentFormat.CURSOR)
+    config_path = tmp_path / "skill-bridge.yaml"
+    _write_config(config_path, AgentFormat.HERMES)
+
+    observer = FakeObserver()
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
+    monkeypatch.setattr(watch, "RESCAN_SECONDS", 0.0)
+    ticks: list[int] = []
+
+    def sleep(_seconds):
+        ticks.append(1)
+        if len(ticks) == 1:
+            _write_config(config_path, AgentFormat.HERMES, AgentFormat.CURSOR)
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.time, "sleep", sleep)
+
+    watch.watch_from_config(config_path=config_path)
+
+    assert (hermes / "demo" / "SKILL.md").is_file()
+    assert (cursor / "demo" / "SKILL.md").is_file()
+
+
+def test_a_config_caught_mid_save_keeps_the_last_good_profile(home, tmp_path, monkeypatch):
+    """A half-written config is not an error, and the next save is applied."""
+    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "demo")
+    hermes = global_skill_root(AgentFormat.HERMES)
+    config_path = tmp_path / "skill-bridge.yaml"
+    _write_config(config_path, AgentFormat.HERMES)
+    good = config_path.read_text(encoding="utf-8")
+
+    observer = FakeObserver()
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
+    monkeypatch.setattr(watch, "RESCAN_SECONDS", 0.0)
+    ticks: list[int] = []
+
+    def sleep(_seconds):
+        ticks.append(1)
+        if len(ticks) == 1:
+            config_path.write_text(
+                "profiles:\n  auto-import:\n    sources: [auto\n", encoding="utf-8"
+            )
+        elif len(ticks) == 2:
+            config_path.write_text(good, encoding="utf-8")
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.time, "sleep", sleep)
+
+    watch.watch_from_config(config_path=config_path)
+
+    assert observer.stopped and observer.joined
+    assert (hermes / "demo" / "SKILL.md").is_file()
+
+
 def test_install_all_profile_watches_the_targets_it_imports_from(home):
     """`install --all` targets every harness, so those are the only sources."""
     formats = [AgentFormat.CLAUDE_CODE, AgentFormat.CURSOR, AgentFormat.HERMES]

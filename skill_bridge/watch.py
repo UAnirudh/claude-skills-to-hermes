@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+
+import yaml
 
 from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.models import ConversionResult
@@ -120,9 +122,15 @@ class _RootWatcher:
             pass  # already gone: the kernel dropped it with the directory
 
     def refresh(self) -> list[Path]:
-        """Watch new roots, forget vanished ones; returns the roots just armed."""
+        """Watch exactly the roots the profile names; returns those just armed.
+
+        A root that vanished is dropped, and so is one the profile no longer
+        covers: editing the config of a running watch changes its sources, and
+        the ones it stopped naming must stop feeding it.
+        """
+        wanted = {os.path.realpath(root): root for root in watch_roots(self.profile)}
         for real, watch in list(self.watches.items()):
-            if Path(real).is_dir():
+            if real in wanted and Path(real).is_dir():
                 continue
             try:
                 self.observer.unschedule(watch)
@@ -131,8 +139,7 @@ class _RootWatcher:
             del self.watches[real]
 
         added: list[Path] = []
-        for root in watch_roots(self.profile):
-            real = os.path.realpath(root)
+        for real, root in wanted.items():
             if real in self.watches:
                 continue
             try:
@@ -189,6 +196,34 @@ def _fingerprint(path: str) -> tuple[int, int] | None:
     except OSError:
         return None
     return (stat.st_mtime_ns, stat.st_size)
+
+
+def _config_reload(
+    path: Path | None, profile_name: str | None
+) -> Callable[[], SyncProfile | None]:
+    """A reload function that re-reads a config file once it changes.
+
+    Editors write a config in more than one step, so a file caught mid-save is
+    not an error: the last good profile stays in use and the next change is
+    tried again. Comparing fingerprints is what keeps a rescan from re-parsing
+    the same YAML every couple of seconds.
+    """
+    seen = _fingerprint(str(path)) if path is not None else None
+
+    def reload() -> SyncProfile | None:
+        nonlocal seen
+        if path is None:
+            return None
+        fingerprint = _fingerprint(str(path))
+        if fingerprint is None or fingerprint == seen:
+            return None
+        seen = fingerprint
+        try:
+            return load_config(path).get_profile(profile_name)
+        except (OSError, ValueError, KeyError, yaml.YAMLError):
+            return None  # half-written or edited mid-way: try the next change
+
+    return reload
 
 
 class SkillWatchHandler:
@@ -422,8 +457,14 @@ def watch_profile(
     on_sync=None,
     on_error=None,
     on_prune=None,
+    reload: Callable[[], SyncProfile | None] | None = None,
 ) -> None:
-    """Block and watch every source directory until interrupted."""
+    """Block and watch every source directory until interrupted.
+
+    ``reload`` is asked at each rescan; returning a profile replaces the one
+    being watched (targets, sources and validation follow the config file),
+    returning None means nothing changed.
+    """
     if not profile.targets:
         raise RuntimeError(f"Profile '{profile.name}' has no targets to sync to")
 
@@ -469,11 +510,26 @@ def watch_profile(
             if now - last_scan >= RESCAN_SECONDS:
                 last_scan = now
                 new_roots = roots.refresh()
+                fresh = reload() if reload is not None else None
+                if fresh is not None:
+                    # The config is the profile now, so editing it needs no
+                    # restart: re-arm the roots it names and sync what changed.
+                    profile = fresh
+                    if not profile.watch:
+                        raise RuntimeError(
+                            f"Profile '{profile.name}' has watch: false"
+                        )
+                    handler.profile = profile
+                    roots.profile = profile
+                    new_roots = roots.refresh()
                 if new_roots:
                     # Skills may already exist in a harness installed mid-watch;
                     # there will be no filesystem event for them. An --all
                     # profile also has to write into it, not just read it.
                     add_new_targets(profile, new_roots)
+                if fresh is not None:
+                    handler.trigger("config changed", force=True)
+                elif new_roots:
                     handler.trigger("new source harness", force=True)
     except KeyboardInterrupt:
         pass
@@ -504,4 +560,5 @@ def watch_from_config(
         on_sync=on_sync,
         on_error=on_error,
         on_prune=on_prune,
+        reload=_config_reload(config.config_path, profile_name),
     )
