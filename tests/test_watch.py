@@ -365,6 +365,73 @@ def test_watch_merges_a_copy_written_by_a_merge(home, monkeypatch):
 
     assert calls and calls[0].get("merge") is True
     assert calls[0].get("skill_name") == "demo"
+    # Nobody asked for that merge, so the sync has to report what it combined.
+    assert calls[0].get("implicit_merge") is True
+
+
+def test_watch_says_when_it_combines_a_merge_written_copy(home):
+    """A watch sync nobody asked to merge must say it combined copies."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    origin = home / "origin" / "demo"
+    origin.mkdir(parents=True)
+    (origin / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph of the body.\n\n"
+        "Second paragraph of the body.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+    sync_profile(
+        SyncProfile(
+            name="origin",
+            source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=origin.parent),
+            targets=[
+                SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+                SkillLocation(format=AgentFormat.HERMES, path=hermes),
+            ],
+        )
+    )
+    claude_skill = claude / "demo" / "SKILL.md"
+    hermes_skill = hermes / "demo" / "SKILL.md"
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+
+    def edit(path: Path, old: str, new: str) -> None:
+        text = path.read_text(encoding="utf-8")
+        assert old in text, old
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
+    # A merge with nothing to resolve, so both copies say a merge wrote them.
+    edit(claude_skill, "First paragraph of the body.", "First paragraph, in Claude Code.")
+    edit(hermes_skill, "Third paragraph of the body.", "Third paragraph, in Hermes.")
+    watch.SkillWatchHandler(profile, debounce_seconds=0.0, merge=True).trigger(
+        "SKILL.md", changed_paths=[claude_skill]
+    )
+    # Both harnesses edit again: the next change has two copies to combine.
+    edit(
+        claude_skill,
+        "Second paragraph of the body.",
+        "Second paragraph, later in Claude Code.",
+    )
+    edit(hermes_skill, "description: origin copy", "description: hermes after the merge")
+
+    seen = []
+    handler = watch.SkillWatchHandler(
+        profile,
+        debounce_seconds=0.0,
+        on_sync=lambda reason, results: seen.append(results),
+    )
+    handler.trigger("SKILL.md", changed_paths=[claude_skill])
+
+    assert handler.last_error is None
+    notes = [warning for result in seen[0] for warning in result.warnings]
+    assert any("without --merge" in note for note in notes), notes
+    for path in (claude_skill, hermes_skill):
+        synced = path.read_text(encoding="utf-8")
+        assert "Second paragraph, later in Claude Code." in synced
+        assert "hermes after the merge" in synced
 
 
 def test_trigger_reports_errors_without_dying(home):

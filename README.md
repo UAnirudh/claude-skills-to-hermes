@@ -213,7 +213,9 @@ else: `sync` and `watch` skip it and name the file to resolve, so one
 unresolved conflict cannot spread to the other harnesses, and `doctor` reports
 it until it is resolved. Once you resolve one by hand, the next plain `sync`
 merges that copy with the other harnesses' copies instead of writing over
-their edits, so a resolution propagates without costing anybody work.
+their edits, so a resolution propagates without costing anybody work. That
+merge is reported (`combined … without --merge`), because a run nobody asked
+to combine copies should not read like an ordinary fan-out.
 
 `sync --all-profiles` runs every profile in the config in turn — the
 `auto-import` one `install` wrote plus any of your own — each under the

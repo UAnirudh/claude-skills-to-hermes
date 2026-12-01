@@ -343,6 +343,9 @@ class _ChosenCopy:
     provenance: Path | None = None
     merged_from: list[str] = field(default_factory=list)
     conflicts: dict[str, str] = field(default_factory=dict)
+    #: Set when nobody asked for this merge: sync combined the copies on its
+    #: own, so it has to say so rather than passing for a fan-out.
+    implicit_merge: bool = False
 
     def describe(self) -> str:
         return " + ".join(dict.fromkeys(self.merged_from))
@@ -524,6 +527,27 @@ def _merge_candidates(
     )
 
 
+def _merge_note(slug: str, merged: "_ChosenCopy") -> str | None:
+    """What sync says about a merge: conflicts always, an unasked one too.
+
+    A merge the user asked for that needed no resolution can stay quiet — they
+    ran it, and nothing needs them. One sync runs on its own cannot: without a
+    line the run reads as an ordinary fan-out, when what reached the targets is
+    a combination of two harnesses' copies rather than one of them.
+    """
+    if merged.conflicts:
+        details = "; ".join(
+            f"{name}: {why}" for name, why in merged.conflicts.items()
+        )
+        return f"'{slug}' merged from {merged.describe()} — {details}"
+    if merged.implicit_merge:
+        return (
+            f"'{slug}' combined {merged.describe()} without --merge: "
+            "a copy a merge wrote is merged, not written over"
+        )
+    return None
+
+
 def _merge_fallback_note(
     slug: str,
     reason: str,
@@ -618,6 +642,7 @@ def collect_source_entries(
     skill_name: str | None = None,
     pick: SourcePick | None = None,
     merge: bool = False,
+    implicit_merge: bool = False,
     stage: Path | None = None,
     notes: dict[str, str] | None = None,
 ) -> list[_ChosenCopy]:
@@ -629,8 +654,10 @@ def collect_source_entries(
     baseline instead, falling back to the chosen copy when it cannot and noting
     why. A copy a merge wrote is combined with the other copies even without
     ``merge``: that is how a conflict somebody resolved by hand reaches the
-    other harnesses without writing over their edits. ``notes`` receives, per
-    chosen skill directory, what sync should say about it.
+    other harnesses without writing over their edits. ``implicit_merge`` says a
+    caller forced ``merge`` on the user's behalf, so a combination it produces
+    is still reported. ``notes`` receives, per chosen skill directory, what sync
+    should say about it.
     """
     order, by_slug = _group_candidates(sources, skill_name)
     entries: list[_ChosenCopy] = []
@@ -662,13 +689,10 @@ def collect_source_entries(
         if combining and len(candidates) > 1:
             merged, why_not = _merge_candidates(slug, candidates, stage)
             if merged is not None:
-                if notes is not None and merged.conflicts:
-                    details = "; ".join(
-                        f"{name}: {why}" for name, why in merged.conflicts.items()
-                    )
-                    notes[os.path.realpath(merged.skill_dir)] = (
-                        f"'{slug}' merged from {merged.describe()} — {details}"
-                    )
+                merged.implicit_merge = implicit_merge or not merge
+                note = _merge_note(slug, merged) if notes is not None else None
+                if note is not None:
+                    notes[os.path.realpath(merged.skill_dir)] = note
                 entries.append(merged)
                 continue
         # Without a merge, the copy edited last is the best of the copies that
@@ -790,11 +814,13 @@ def sync_profile(
     skill_name: str | None = None,
     pick: SourcePick | None = None,
     merge: bool = False,
+    implicit_merge: bool = False,
 ) -> list[ConversionResult]:
     """Convert source skills (one or many harnesses) to all targets in a profile.
 
     ``merge`` combines copies edited in more than one harness instead of picking
-    one; see `collect_source_entries`.
+    one; see `collect_source_entries`. ``implicit_merge`` marks a ``merge`` the
+    caller decided on rather than the user, so its result is reported.
     """
     if merge and pick is not None:
         raise ValueError("Use pick or merge, not both")
@@ -824,6 +850,7 @@ def sync_profile(
             skill_name=skill_name,
             pick=pick,
             merge=merge,
+            implicit_merge=implicit_merge,
             stage=stage,
             notes=notes,
         )

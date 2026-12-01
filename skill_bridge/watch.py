@@ -288,7 +288,9 @@ class SkillWatchHandler:
             self._report(self.on_prune, removed)
         return removed
 
-    def _merged_skill(self, skill_dir: Path) -> list[ConversionResult]:
+    def _merged_skill(
+        self, skill_dir: Path, *, implicit: bool = False
+    ) -> list[ConversionResult]:
         """Sync one changed skill with every harness's edited copies merged in.
 
         `sync_skill_from` fans the copy that just changed out to the others,
@@ -297,10 +299,17 @@ class SkillWatchHandler:
         same three-way merge `sync --merge` runs, scoped to that one skill, so a
         single edit still simply wins and two edits come together. The same
         applies to a copy a merge wrote, which `_sync` routes here on its own:
-        resolving a conflict must not write over another harness's edits.
+        resolving a conflict must not write over another harness's edits. That
+        route is ``implicit`` — nobody asked for it — so the sync reports the
+        copies it combined instead of passing for a plain fan-out.
         """
         try:
-            return sync_profile(self.profile, skill_name=skill_dir.name, merge=True)
+            return sync_profile(
+                self.profile,
+                skill_name=skill_dir.name,
+                merge=True,
+                implicit_merge=implicit,
+            )
         except FileNotFoundError:
             return []  # deleted between the event and the sync: prune owns that
 
@@ -336,7 +345,9 @@ class SkillWatchHandler:
                 continue
             seen.add(key)
             if self.merge or merge_written(skill_dir):
-                results.extend(self._merged_skill(skill_dir))
+                results.extend(
+                    self._merged_skill(skill_dir, implicit=not self.merge)
+                )
             else:
                 results.extend(sync_skill_from(self.profile, location, skill_dir))
         return results

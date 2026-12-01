@@ -766,6 +766,56 @@ def test_a_resolved_conflict_is_merged_with_other_harness_edits(tmp_path):
         assert "<<<<<<<" not in synced
 
 
+def test_a_plain_sync_says_it_combined_copies(tmp_path):
+    """A merge nobody asked for must not pass for an ordinary fan-out."""
+    _, (claude, hermes) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.HERMES
+    )
+    locations = [
+        SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude.parent),
+        SkillLocation(format=AgentFormat.HERMES, path=hermes.parent),
+    ]
+    both = SyncProfile(name="both", sources=locations, targets=locations)
+    _replace_text(
+        claude / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, Claude's version.",
+    )
+    _replace_text(
+        hermes / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, Hermes' version.",
+    )
+    # A clean merge leaves both copies saying a merge wrote them.
+    sync_profile(both, merge=True)
+    # Both harnesses edit again, so the next plain sync has two copies to combine.
+    _replace_text(
+        claude / "SKILL.md",
+        "Second paragraph of the body.",
+        "Second paragraph, later in Claude.",
+    )
+    _replace_text(
+        hermes / "SKILL.md",
+        "description: origin copy",
+        "description: hermes after the merge",
+    )
+
+    results = sync_profile(both)
+
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    note = notes[0]
+    assert note.startswith("'demo' combined ")
+    assert "claude-code" in note and "hermes" in note
+    assert "without --merge" in note
+    # It really combined them, rather than just saying it did.
+    for skill_dir in (claude, hermes):
+        synced = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        assert "Second paragraph, later in Claude." in synced
+        assert "hermes after the merge" in synced
+        assert "<<<<<<<" not in synced
+
+
 def test_a_merge_written_copy_alone_fans_out_without_merging(tmp_path):
     """Nothing else was edited, so the copy syncs plainly and writes no markers."""
     _, (claude, hermes) = _generated_copies(
