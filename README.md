@@ -191,7 +191,10 @@ puts the old file time back cannot hide an edit from `--newest`.
 which copy is read;
 everything is still written to the profile's targets. When a copy someone edited
 would lose to one nobody touched, `sync` says so, names the harness it read and
-the two flags that change that. That warning is best-effort: it only looks at
+the two flags that change that; when both copies were edited, it names them and
+says which copy it kept and that the other's edits were not combined, since only
+`--merge` can keep both. `watch` says the same when a change to one copy would
+overwrite another harness's edit. That warning is best-effort: it only looks at
 copies holding something newer than the marker Skill Bridge left (otherwise every
 `install --all` sync would fingerprint every shared skill), so an edit that also
 restored the old file times goes unmentioned — `--newest` still picks it up.

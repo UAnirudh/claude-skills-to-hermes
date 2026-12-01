@@ -368,6 +368,26 @@ def test_an_edit_losing_to_an_untouched_copy_is_reported(tmp_path):
     assert "sync --newest" in notes[0]
 
 
+def test_two_edited_copies_are_not_chosen_between_in_silence(tmp_path):
+    """A plain sync keeps one copy; the other harness's edit must not vanish."""
+    profile, _target = _shared_generated_profile(tmp_path, edited_in="hermes")
+    claude_entry = tmp_path / "claude" / "demo" / "SKILL.md"
+    _edit_later(
+        claude_entry,
+        claude_entry.read_text(encoding="utf-8") + "\n## Edited in Claude\n",
+    )
+
+    results = sync_profile(profile)
+
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    note = notes[0]
+    assert "was edited in claude-code and hermes" in note, note
+    assert "synced the claude-code copy" in note
+    assert "edits in hermes were not combined" in note
+    assert "sync --merge" in note
+
+
 def test_an_edit_outside_skill_md_still_counts(tmp_path):
     """The edit check looks at the whole copy, not just its entry file."""
     profile, _target = _shared_generated_profile(tmp_path)

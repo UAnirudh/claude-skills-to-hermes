@@ -17,8 +17,8 @@ from skill_bridge.sync import (
     merge_written,
     profile_sources,
     sources_include_targets,
+    sync_changed_skill,
     sync_profile,
-    sync_skill_from,
 )
 
 #: How often to look for harness directories that appeared after startup.
@@ -349,7 +349,9 @@ class SkillWatchHandler:
                     self._merged_skill(skill_dir, implicit=not self.merge)
                 )
             else:
-                results.extend(sync_skill_from(self.profile, location, skill_dir))
+                results.extend(
+                    sync_changed_skill(self.profile, location, skill_dir)
+                )
         return results
 
     def should_react(self, event) -> bool:

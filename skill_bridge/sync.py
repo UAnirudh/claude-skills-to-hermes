@@ -303,24 +303,32 @@ def _duplicate_note(
 
     Several harnesses holding one skill name is the normal state of an
     ``install --all`` profile, and copies nobody has touched are equal, so
-    reporting the choice every run would be noise. The case worth a line is
-    exactly the one where a copy somebody changed loses to one nobody did.
+    reporting the choice every run would be noise. What is worth a line is an
+    edit that loses: one copy somebody changed against one nobody did, or two
+    edits where a plain sync can only keep one of them. A copy that was itself
+    edited does not make the note optional — the other harness's copy was
+    edited just as really, and naming both sides is the difference between a
+    decision somebody made and a loss nobody sees.
 
     A warning can afford to look only where something is newer than the marker
     (see `_maybe_edited_since_generated`), which is what keeps this check off
     the wide ``install --all`` path; `--newest` is the safe way out of it.
     """
-    if _maybe_edited_since_generated(chosen[1]):
-        return None
-    edited = sorted(
-        {
-            loc.format.value
-            for loc, skill_dir in candidates
-            if skill_dir != chosen[1] and _maybe_edited_since_generated(skill_dir)
-        }
-    )
+    names = _copy_names([location for location, _ in candidates])
+    index = candidates.index(chosen)
+    edited = [
+        name
+        for position, name in enumerate(names)
+        if position != index and _maybe_edited_since_generated(candidates[position][1])
+    ]
     if not edited:
         return None
+    if _maybe_edited_since_generated(chosen[1]):
+        return (
+            f"'{slug}' was edited in {names[index]} and {', '.join(edited)}; "
+            f"synced the {names[index]} copy, so the edits in "
+            f"{', '.join(edited)} were not combined (sync --merge keeps them)"
+        )
     # A caller that already chose does not need to be told how to choose.
     hint = (
         ""
@@ -329,7 +337,7 @@ def _duplicate_note(
     )
     return (
         f"'{slug}' was edited in {', '.join(edited)} but synced from "
-        f"{chosen[0].format.value}{hint}"
+        f"{names[index]}{hint}"
     )
 
 
@@ -823,6 +831,47 @@ def sync_skill_from(
                 local_changes=provenance is not None,
             )
         )
+    return results
+
+
+def _edited_copies_note(profile: SyncProfile, skill_dir: Path) -> str | None:
+    """What syncing one copy drops elsewhere, for a caller that has one copy.
+
+    ``sync_profile`` sees every harness's copy of a name at once and can judge
+    the choice it made. A watch event points at the one copy that changed, so
+    it asks here rather than syncing the whole profile and reading a different
+    copy back. One source holds one copy of a name, so there is nothing to
+    check there — and no directory scan on the common single-harness watch.
+    """
+    sources = profile_sources(profile)
+    if len(sources) < 2:
+        return None
+    slug = slugify_name(skill_dir.name)
+    _, by_slug = _group_candidates(sources, skill_dir.name)
+    candidates = by_slug.get(slug, [])
+    if len(candidates) < 2:
+        return None
+    real = os.path.realpath(skill_dir)
+    chosen = next((c for c in candidates if os.path.realpath(c[1]) == real), None)
+    if chosen is None:
+        return None
+    return _duplicate_note(slug, candidates, chosen, None)
+
+
+def sync_changed_skill(
+    profile: SyncProfile, location: SkillLocation, skill_dir: Path
+) -> list[ConversionResult]:
+    """Sync one changed copy, saying what choosing it leaves behind.
+
+    A watcher reacts to one file instead of running the whole profile, so it
+    never reaches the choice `collect_source_entries` reports. The note is
+    worked out before the sync writes: afterwards the copy it overwrote is
+    exactly what sync wrote, and the edit it dropped would look untouched.
+    """
+    note = _edited_copies_note(profile, skill_dir)
+    results = sync_skill_from(profile, location, skill_dir)
+    if note and results and not results[0].skipped:
+        results[0].warnings.append(note)
     return results
 
 
