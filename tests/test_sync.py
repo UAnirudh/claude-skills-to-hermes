@@ -10,12 +10,13 @@ from skill_bridge.cli import main
 from skill_bridge.config import (
     SkillLocation,
     SyncProfile,
+    auto_import_config,
     init_config_interactive,
     save_config,
     load_config,
 )
 from skill_bridge.models import AgentFormat
-from skill_bridge.provenance import tree_hash, write_marker
+from skill_bridge.provenance import MARKER_FILENAME, tree_hash, write_marker
 from skill_bridge.sync import (
     _edited_since_generated,
     _written_since_marker,
@@ -525,6 +526,94 @@ def test_merge_without_a_baseline_keeps_the_edited_copy(tmp_path):
     sync_profile(profile, merge=True)
 
     assert "hermes copy" in _synced_skill(target)
+
+
+def test_merge_says_which_copy_it_kept_when_it_cannot_combine(tmp_path):
+    """Two edits and no merge must not be silent: name the winner and the loss."""
+    profile, (claude, hermes) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.HERMES
+    )
+    _replace_text(
+        claude / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, edited in Claude Code.",
+    )
+    _replace_text(
+        hermes / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, edited in Hermes.",
+    )
+    # Authored by hand: nothing says what these files came from, so this copy
+    # has no common ancestor and the two edits cannot be combined.
+    (hermes / MARKER_FILENAME).unlink()
+    for path, seen_at in (
+        (claude / "SKILL.md", _LATER),
+        (hermes / "SKILL.md", _EARLY),
+    ):
+        os.utime(path, ns=(seen_at, seen_at))
+
+    results = sync_profile(profile, merge=True)
+
+    synced = (tmp_path / "out" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert "edited in Claude Code" in synced
+    assert "edited in Hermes" not in synced
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    assert "could not be merged" in notes[0]
+    assert "hermes has no recorded source" in notes[0]
+    assert "kept the claude-code copy" in notes[0]
+    assert "edits in hermes were not combined" in notes[0]
+
+
+def test_merge_on_an_install_all_profile_rewrites_every_target(
+    tmp_path, monkeypatch
+):
+    """With `sources: auto` the harness copies are targets, so both receive it."""
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr("skill_bridge.agent_paths.user_home", lambda: fake_home)
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    origin = tmp_path / "origin" / "demo"
+    origin.mkdir(parents=True)
+    (origin / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph of the body.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+    sync_profile(
+        SyncProfile(
+            name="origin",
+            source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=origin.parent),
+            targets=[
+                SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+                SkillLocation(format=AgentFormat.HERMES, path=hermes),
+            ],
+        )
+    )
+    _replace_text(
+        claude / "demo" / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, edited in Claude Code.",
+    )
+    _replace_text(
+        hermes / "demo" / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, edited in Hermes.",
+    )
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+    assert profile.auto_sources  # install --all imports from the targets it writes
+
+    sync_profile(profile, merge=True)
+
+    for root in (claude, hermes):
+        synced = (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
+        assert "edited in Claude Code" in synced
+        assert "edited in Hermes" in synced
+        assert "<<<<<<<" not in synced
 
 
 def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):

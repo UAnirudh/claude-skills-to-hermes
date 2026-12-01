@@ -453,30 +453,37 @@ def _format_of(skill_dir: Path) -> AgentFormat | None:
 
 def _merge_candidates(
     slug: str, candidates: list[tuple[SkillLocation, Path]], stage: Path | None
-) -> _ChosenCopy | None:
-    """Merge the copies somebody edited into one staged tree, or None.
+) -> tuple[_ChosenCopy | None, str | None]:
+    """Merge the copies somebody edited into one staged tree, and why not.
 
     A copy nobody touched is not part of a merge: it is what the merge would
     write anyway. Two edited copies are the minimum, and one that cannot say
     where it came from makes the whole skill fall back to choosing a copy, since
-    merging it would drop edits nobody can compare. The copies themselves are
-    only read; the result is written to a staging directory, which is what gets
-    converted, so a merge never edits a source in place.
+    merging it would drop edits nobody can compare; the second value gives sync
+    the reason, so it can tell the user which edits it could not combine. None
+    for the reason means there was nothing to merge in the first place. The
+    copies themselves are only read; the result is written to a staging
+    directory, which is what gets converted, so a merge never edits a source in
+    place.
     """
     if stage is None:
-        return None
+        return None, None
     edited = [c for c in candidates if _edited_since_generated(c[1])]
     if len(edited) < 2:
-        return None
-    if any(_recorded_source(skill_dir) is None for _loc, skill_dir in edited):
-        return None
+        return None, None
+    for loc, skill_dir in edited:
+        if _recorded_source(skill_dir) is None:
+            return (
+                None,
+                f"{loc.format.value} has no recorded source to merge against",
+            )
 
     ordered = sorted(edited, key=lambda c: _newest_write_ns(c[1]), reverse=True)
     location, skill_dir = ordered[0]
     accumulator = tree_files(skill_dir)
     baseline = _regenerated_baseline(skill_dir)
     if accumulator is None or baseline is None:
-        return None
+        return None, f"no readable baseline for {location.format.value}"
     merged, provenance = accumulator, baseline[1]
 
     merged_from = [location.format.value]
@@ -484,7 +491,7 @@ def _merge_candidates(
     for index, (other_location, other_dir) in enumerate(ordered[1:]):
         other = _read_comparable(other_dir, location.format, stage, index)
         if other is None:
-            return None
+            return None, f"could not read the {other_location.format.value} copy"
         outcome = merge_trees(
             baseline[0],
             merged,
@@ -503,14 +510,46 @@ def _merge_candidates(
     except (OSError, ValueError):
         # Conflict markers ended up inside the frontmatter, which no format can
         # read. Fall back to a copy rather than fail the whole sync.
-        return None
-    return _ChosenCopy(
-        location=SkillLocation(format=location.format, path=stage, scope="custom"),
-        skill_dir=staged,
-        provenance=provenance,
-        merged_from=merged_from,
-        conflicts=conflicts,
+        return None, "the conflict markers landed in the frontmatter"
+    return (
+        _ChosenCopy(
+            location=SkillLocation(format=location.format, path=stage, scope="custom"),
+            skill_dir=staged,
+            provenance=provenance,
+            merged_from=merged_from,
+            conflicts=conflicts,
+        ),
+        None,
     )
+
+
+def _merge_fallback_note(
+    slug: str,
+    reason: str,
+    chosen: tuple[SkillLocation, Path],
+    candidates: list[tuple[SkillLocation, Path]],
+) -> str:
+    """Say a merge was wanted but impossible, and which copy was kept instead.
+
+    Two edited copies and no merge is exactly the case a user cannot see for
+    themselves: sync writes one harness's work and the other's is gone. Naming
+    the reason and the copy that won is the difference between a silent loss and
+    a decision somebody can act on.
+    """
+    dropped = sorted(
+        {
+            loc.format.value
+            for loc, skill_dir in candidates
+            if skill_dir != chosen[1] and _edited_since_generated(skill_dir)
+        }
+    )
+    note = (
+        f"'{slug}' could not be merged: {reason} — "
+        f"kept the {chosen[0].format.value} copy"
+    )
+    if dropped:
+        note += f"; edits in {', '.join(dropped)} were not combined"
+    return note
 
 
 def collect_source_entries(
@@ -527,15 +566,17 @@ def collect_source_entries(
     Two harnesses can hold a skill of the same name: the first source wins by
     default, and ``pick`` decides instead when there is more than one copy.
     ``merge`` combines the copies that were each edited against a regenerated
-    baseline instead, falling back to the choice when it cannot. ``notes``
-    receives, per chosen skill directory, what sync should say about it.
+    baseline instead, falling back to the chosen copy when it cannot and noting
+    why. ``notes`` receives, per chosen skill directory, what sync should say
+    about it.
     """
     order, by_slug = _group_candidates(sources, skill_name)
     entries: list[_ChosenCopy] = []
     for slug in order:
         candidates = by_slug[slug]
+        why_not: str | None = None
         if merge and len(candidates) > 1:
-            merged = _merge_candidates(slug, candidates, stage)
+            merged, why_not = _merge_candidates(slug, candidates, stage)
             if merged is not None:
                 if notes is not None and merged.conflicts:
                     details = "; ".join(
@@ -550,7 +591,11 @@ def collect_source_entries(
         # cannot be combined: keeping an edit beats keeping the first in order.
         chosen = _pick_copy(candidates, pick or (newest_copy if merge else None))
         if notes is not None and len(candidates) > 1:
-            note = _duplicate_note(slug, candidates, chosen, pick)
+            note = (
+                _merge_fallback_note(slug, why_not, chosen, candidates)
+                if why_not is not None
+                else _duplicate_note(slug, candidates, chosen, pick)
+            )
             if note is not None:
                 notes[os.path.realpath(chosen[1])] = note
         entries.append(_ChosenCopy(location=chosen[0], skill_dir=chosen[1]))

@@ -207,7 +207,8 @@ copies: the result is built in a temporary directory and written to the
 profile's targets like any other sync, so a copy that is not a target is never
 modified. A copy whose marker cannot name a source — a hand-written skill, or
 one from an older version — has no ancestor to merge against, and that skill
-falls back to `--newest`.
+falls back to `--newest`, saying which copy it kept and which edits were not
+combined.
 
 `sync --all-profiles` runs every profile in the config in turn — the
 `auto-import` one `install` wrote plus any of your own — each under the
