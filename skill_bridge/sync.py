@@ -647,13 +647,16 @@ def collect_source_entries(
         ]
         if clean:
             candidates = clean
-        chosen = _pick_copy(candidates, pick)
         # A copy a merge wrote is a decision about this skill, and a plain sync
         # would write it over whatever the other harnesses hold. Combining the
         # two keeps their edits: the copy somebody just resolved a conflict in
-        # is exactly the case that matters.
+        # is exactly the case that matters. Without a picker the copy read is the
+        # first candidate, so nothing is picked here — the one choice below is
+        # the only one, and only ``merge`` re-picks it.
         combining = merge or (
-            pick is None and len(candidates) > 1 and merge_written(chosen[1])
+            pick is None
+            and len(candidates) > 1
+            and merge_written(candidates[0][1])
         )
         why_not: str | None = None
         if combining and len(candidates) > 1:

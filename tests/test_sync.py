@@ -16,7 +16,12 @@ from skill_bridge.config import (
     load_config,
 )
 from skill_bridge.models import AgentFormat
-from skill_bridge.provenance import MARKER_FILENAME, tree_hash, write_marker
+from skill_bridge.provenance import (
+    MARKER_FILENAME,
+    read_marker,
+    tree_hash,
+    write_marker,
+)
 from skill_bridge.sync import (
     _edited_since_generated,
     _written_since_marker,
@@ -759,6 +764,46 @@ def test_a_resolved_conflict_is_merged_with_other_harness_edits(tmp_path):
         assert "First paragraph, resolved in Claude Code." in synced
         assert "Third paragraph, edited later in Codex." in synced
         assert "<<<<<<<" not in synced
+
+
+def test_a_merge_written_copy_alone_fans_out_without_merging(tmp_path):
+    """Nothing else was edited, so the copy syncs plainly and writes no markers."""
+    _, (claude, hermes) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.CLAUDE_CODE
+    )
+    locations = [
+        SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude.parent),
+        SkillLocation(format=AgentFormat.CLAUDE_CODE, path=hermes.parent),
+    ]
+    both = SyncProfile(name="both", sources=locations, targets=locations)
+    _replace_text(
+        claude / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, Claude's version.",
+    )
+    _replace_text(
+        hermes / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, Hermes' version.",
+    )
+    # A merge with nothing to resolve: both copies hold both edits, and each
+    # marker says a merge wrote it.
+    sync_profile(both, merge=True)
+    assert read_marker(claude).get("local-changes")
+    assert "<<<<<<<" not in (claude / "SKILL.md").read_text(encoding="utf-8")
+
+    results = sync_profile(both)
+
+    for skill_dir in (claude, hermes):
+        synced = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        assert "Claude's version" in synced
+        assert "Hermes' version" in synced
+        assert "<<<<<<<" not in synced
+    assert not [
+        w for result in results for w in result.warnings if "could not be merged" in w
+    ]
+    # A plain sync wrote the second copy: a merge would have recorded itself.
+    assert not read_marker(hermes).get("local-changes")
 
 
 def test_merge_on_an_install_all_profile_rewrites_every_target(
