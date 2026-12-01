@@ -597,6 +597,7 @@ def _refused_copy(
             output_dir=target.path / slug,
             skill_name=slug,
             warnings=[_conflict_note(slug, found)],
+            skipped=True,
         )
     ]
 

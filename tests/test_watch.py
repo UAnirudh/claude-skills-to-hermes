@@ -6,10 +6,18 @@ import threading
 from pathlib import Path
 
 import pytest
+import yaml
+from click.testing import CliRunner
 
 from skill_bridge import agent_paths, watch
 from skill_bridge.agent_paths import global_skill_root
-from skill_bridge.config import SkillLocation, SyncProfile, auto_import_config
+from skill_bridge.cli import main
+from skill_bridge.config import (
+    SkillLocation,
+    SyncProfile,
+    auto_import_config,
+    load_config,
+)
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import write_marker
 from skill_bridge.sync import sync_profile
@@ -274,6 +282,62 @@ def test_watch_does_not_fan_out_a_copy_with_conflict_markers(home):
     assert not (hermes / "demo").exists()
     notes = [warning for result in seen[0] for warning in result.warnings]
     assert any("conflict markers" in note for note in notes), notes
+
+
+def test_watch_cli_reports_a_refused_copy_as_skipped(tmp_path, home, monkeypatch):
+    """The watch command must not print OK for a target it never wrote."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    skill = write_skill(claude, "demo")
+    (skill / "SKILL.md").write_text(
+        (skill / "SKILL.md").read_text(encoding="utf-8")
+        + "\n<<<<<<< claude-code\nmine\n=======\ntheirs\n>>>>>>> hermes\n",
+        encoding="utf-8",
+    )
+    write_marker(
+        skill,
+        source_format=AgentFormat.CLAUDE_CODE,
+        target_format=AgentFormat.CLAUDE_CODE,
+        local_changes=True,
+    )
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "sources": [
+                            {"format": "claude-code", "path": str(claude)}
+                        ],
+                        "targets": [
+                            {
+                                "format": "hermes",
+                                "path": str(global_skill_root(AgentFormat.HERMES)),
+                            }
+                        ],
+                        "watch": True,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_watch(**kwargs):
+        """Run the one sync the watch would have run, through its callback."""
+        profile = load_config(kwargs["config_path"]).get_profile(
+            kwargs["profile_name"]
+        )
+        kwargs["on_sync"]("SKILL.md", sync_profile(profile))
+
+    monkeypatch.setattr("skill_bridge.cli.watch_from_config", fake_watch)
+
+    result = CliRunner().invoke(main, ["watch", "--config", str(config)])
+
+    assert result.exit_code == 0, result.output
+    assert "demo -> hermes (skipped)" in result.output
+    assert "OK demo" not in result.output
+    assert "conflict markers" in result.output
 
 
 def test_trigger_reports_errors_without_dying(home):

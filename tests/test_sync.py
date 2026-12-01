@@ -663,6 +663,40 @@ def test_a_resolved_copy_of_the_same_skill_is_preferred(tmp_path):
     assert "<<<<<<<" not in synced
 
 
+def test_cli_sync_reports_a_refused_copy_as_skipped(tmp_path):
+    """Nothing was written, so nothing may say OK."""
+    claude, hermes = _merge_conflicted_copies(tmp_path)
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "fan-out",
+                "profiles": {
+                    "fan-out": {
+                        "sources": [
+                            {"format": "claude-code", "path": str(claude)},
+                            {"format": "hermes", "path": str(hermes)},
+                        ],
+                        "targets": [
+                            {"format": "codex", "path": str(tmp_path / "out")}
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(main, ["sync", "--config", str(config)])
+
+    assert result.exit_code == 0, result.output
+    assert "demo -> codex (skipped)" in result.output
+    assert "OK demo" not in result.output
+    assert "conflict markers" in result.output
+    assert "Synced 0 conversion(s)" in result.output
+    assert "(1 skipped)" in result.output
+
+
 def test_merge_on_an_install_all_profile_rewrites_every_target(
     tmp_path, monkeypatch
 ):

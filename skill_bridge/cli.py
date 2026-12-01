@@ -96,8 +96,15 @@ def _parse_format(value: str) -> AgentFormat:
 
 def _print_results(results, *, show_path: bool = True) -> None:
     for r in results:
-        loc = f" ({r.output_dir})" if show_path else ""
-        console.print(f"{OK} {r.skill_name} {ARROW} {r.target_format.value}{loc}")
+        if r.skipped:
+            # A refused copy wrote nothing, so there is no path worth naming.
+            console.print(
+                f"[dim]-[/dim] {r.skill_name} {ARROW} {r.target_format.value} "
+                "[dim](skipped)[/dim]"
+            )
+        else:
+            loc = f" ({r.output_dir})" if show_path else ""
+            console.print(f"{OK} {r.skill_name} {ARROW} {r.target_format.value}{loc}")
         for w in r.warnings:
             console.print(f"  {WARN} {w}")
 
@@ -1638,7 +1645,11 @@ def sync_cmd(
             # Nothing left to import is exactly when pruning matters most.
             console.print(f"{WARN} {exc}")
         _print_results(results)
-        console.print(f"\n[bold]Synced {len(results)} conversion(s)[/bold]")
+        skipped = sum(1 for result in results if result.skipped)
+        summary = f"[bold]Synced {len(results) - skipped} conversion(s)[/bold]"
+        if skipped:
+            summary += f" [dim]({skipped} skipped)[/dim]"
+        console.print(f"\n{summary}")
 
     if not prune:
         return
