@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from skill_bridge.agent_paths import detect_installed_agents, resolve_skill_path
+from skill_bridge.cache import expected_files
 from skill_bridge.config import BridgeConfig, SkillLocation, SyncProfile, load_config
 from skill_bridge.converter import convert_skill, sweep_stale_holders
 from skill_bridge.formats.base import load_exporters
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
+from skill_bridge.merge import merge_trees
 from skill_bridge.models import AgentFormat, ConversionResult
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.prune import (
@@ -25,7 +29,9 @@ from skill_bridge.provenance import (
     MARKER_FILENAME,
     marker_path,
     read_marker,
+    resolve_source,
     tree_hash,
+    tree_files,
 )
 from skill_bridge.remote import checkout, checkout_dir
 from skill_bridge.utils import slugify_name
@@ -325,20 +331,26 @@ def _duplicate_note(
     )
 
 
-def collect_source_skills(
-    sources: list[SkillLocation],
-    *,
-    skill_name: str | None = None,
-    pick: SourcePick | None = None,
-    notes: dict[str, str] | None = None,
-) -> list[tuple[SkillLocation, Path]]:
-    """Discover skills across sources, de-duplicated by path and skill name.
+@dataclass
+class _ChosenCopy:
+    """The content one skill is synced from, and where it came from."""
 
-    Two harnesses can hold a skill of the same name: the first source wins by
-    default, and ``pick`` decides instead when there is more than one copy.
-    ``notes`` receives, per chosen skill directory, a warning when that choice
-    would discard an edit made in another harness.
-    """
+    location: SkillLocation
+    skill_dir: Path
+    #: Set when the content is a merge staged for conversion: what to record as
+    #: the copy's source, since the staged directory itself will be gone.
+    provenance: Path | None = None
+    merged_from: list[str] = field(default_factory=list)
+    conflicts: dict[str, str] = field(default_factory=dict)
+
+    def describe(self) -> str:
+        return " + ".join(dict.fromkeys(self.merged_from))
+
+
+def _group_candidates(
+    sources: list[SkillLocation], skill_name: str | None
+) -> tuple[list[str], dict[str, list[tuple[SkillLocation, Path]]]]:
+    """Every harness's copy of each skill name, in source order."""
     seen_paths: set[str] = set()
     by_slug: dict[str, list[tuple[SkillLocation, Path]]] = {}
     order: list[str] = []
@@ -371,17 +383,194 @@ def collect_source_skills(
                 order.append(slug)
                 by_slug[slug] = []
             by_slug[slug].append((loc, skill_dir))
+    return order, by_slug
 
-    entries: list[tuple[SkillLocation, Path]] = []
+
+def _recorded_source(skill_dir: Path) -> Path | None:
+    """Where a generated copy says it came from, if that is still readable."""
+    marker = read_marker(skill_dir)
+    if not marker.get("output-sha"):
+        return None  # no fingerprint: no way to tell an edit from the source
+    source = resolve_source(skill_dir, marker)
+    return source if source is not None and source.is_dir() else None
+
+
+def _regenerated_baseline(skill_dir: Path) -> tuple[dict[str, bytes], Path] | None:
+    """The tree this copy was generated from, converted again.
+
+    That conversion is the copy's common ancestor: what it says now minus this
+    is what somebody changed in it. A copy whose source is gone, or whose shape
+    predates the fingerprints, has none — so it cannot be merged.
+    """
+    source = _recorded_source(skill_dir)
+    if source is None:
+        return None
+    marker = read_marker(skill_dir)
+    try:
+        target = AgentFormat(str(marker.get("target-format")))
+        source_hash = tree_hash(source)
+    except (OSError, ValueError):
+        return None
+    files, _problem = expected_files(source, target, source_hash)
+    return None if files is None else (files, source)
+
+
+def _write_tree(root: Path, files: dict[str, bytes]) -> None:
+    """Write merged files under ``root``, creating their directories."""
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def _read_comparable(
+    skill_dir: Path, merge_format: AgentFormat, stage: Path, index: int
+) -> dict[str, bytes] | None:
+    """A copy's files, in the format the merge compares in.
+
+    Two harnesses write the same skill differently — frontmatter, an injected
+    section — so merging the raw trees would call every one of those differences
+    an edit. A copy in another format is converted into the one being kept, the
+    same conversion any target receives.
+    """
+    if _format_of(skill_dir) == merge_format:
+        return tree_files(skill_dir)
+    out = stage / "_incoming" / str(index)
+    try:
+        converted = convert_skill(skill_dir, merge_format, out, validate=False)
+    except (OSError, ValueError):
+        return None
+    return tree_files(converted.output_dir)
+
+
+def _format_of(skill_dir: Path) -> AgentFormat | None:
+    """The harness format this copy was written for, per its marker."""
+    try:
+        return AgentFormat(str(read_marker(skill_dir).get("target-format")))
+    except ValueError:
+        return None
+
+
+def _merge_candidates(
+    slug: str, candidates: list[tuple[SkillLocation, Path]], stage: Path | None
+) -> _ChosenCopy | None:
+    """Merge the copies somebody edited into one staged tree, or None.
+
+    A copy nobody touched is not part of a merge: it is what the merge would
+    write anyway. Two edited copies are the minimum, and one that cannot say
+    where it came from makes the whole skill fall back to choosing a copy, since
+    merging it would drop edits nobody can compare. The copies themselves are
+    only read; the result is written to a staging directory, which is what gets
+    converted, so a merge never edits a source in place.
+    """
+    if stage is None:
+        return None
+    edited = [c for c in candidates if _edited_since_generated(c[1])]
+    if len(edited) < 2:
+        return None
+    if any(_recorded_source(skill_dir) is None for _loc, skill_dir in edited):
+        return None
+
+    ordered = sorted(edited, key=lambda c: _newest_write_ns(c[1]), reverse=True)
+    location, skill_dir = ordered[0]
+    accumulator = tree_files(skill_dir)
+    baseline = _regenerated_baseline(skill_dir)
+    if accumulator is None or baseline is None:
+        return None
+    merged, provenance = accumulator, baseline[1]
+
+    merged_from = [location.format.value]
+    conflicts: dict[str, str] = {}
+    for index, (other_location, other_dir) in enumerate(ordered[1:]):
+        other = _read_comparable(other_dir, location.format, stage, index)
+        if other is None:
+            return None
+        outcome = merge_trees(
+            baseline[0],
+            merged,
+            other,
+            ours_label=location.format.value,
+            theirs_label=other_location.format.value,
+        )
+        merged = outcome.files
+        conflicts.update(outcome.conflicts)
+        merged_from.append(other_location.format.value)
+
+    staged = stage / slug
+    _write_tree(staged, merged)
+    try:
+        load_skill(staged)
+    except (OSError, ValueError):
+        # Conflict markers ended up inside the frontmatter, which no format can
+        # read. Fall back to a copy rather than fail the whole sync.
+        return None
+    return _ChosenCopy(
+        location=SkillLocation(format=location.format, path=stage, scope="custom"),
+        skill_dir=staged,
+        provenance=provenance,
+        merged_from=merged_from,
+        conflicts=conflicts,
+    )
+
+
+def collect_source_entries(
+    sources: list[SkillLocation],
+    *,
+    skill_name: str | None = None,
+    pick: SourcePick | None = None,
+    merge: bool = False,
+    stage: Path | None = None,
+    notes: dict[str, str] | None = None,
+) -> list[_ChosenCopy]:
+    """Discover skills across sources, de-duplicated by path and skill name.
+
+    Two harnesses can hold a skill of the same name: the first source wins by
+    default, and ``pick`` decides instead when there is more than one copy.
+    ``merge`` combines the copies that were each edited against a regenerated
+    baseline instead, falling back to the choice when it cannot. ``notes``
+    receives, per chosen skill directory, what sync should say about it.
+    """
+    order, by_slug = _group_candidates(sources, skill_name)
+    entries: list[_ChosenCopy] = []
     for slug in order:
         candidates = by_slug[slug]
-        chosen = _pick_copy(candidates, pick)
+        if merge and len(candidates) > 1:
+            merged = _merge_candidates(slug, candidates, stage)
+            if merged is not None:
+                if notes is not None and merged.conflicts:
+                    details = "; ".join(
+                        f"{name}: {why}" for name, why in merged.conflicts.items()
+                    )
+                    notes[os.path.realpath(merged.skill_dir)] = (
+                        f"'{slug}' merged from {merged.describe()} — {details}"
+                    )
+                entries.append(merged)
+                continue
+        # Without a merge, the copy edited last is the best of the copies that
+        # cannot be combined: keeping an edit beats keeping the first in order.
+        chosen = _pick_copy(candidates, pick or (newest_copy if merge else None))
         if notes is not None and len(candidates) > 1:
             note = _duplicate_note(slug, candidates, chosen, pick)
             if note is not None:
                 notes[os.path.realpath(chosen[1])] = note
-        entries.append(chosen)
+        entries.append(_ChosenCopy(location=chosen[0], skill_dir=chosen[1]))
     return entries
+
+
+def collect_source_skills(
+    sources: list[SkillLocation],
+    *,
+    skill_name: str | None = None,
+    pick: SourcePick | None = None,
+    notes: dict[str, str] | None = None,
+) -> list[tuple[SkillLocation, Path]]:
+    """The copy each skill name syncs from; see `collect_source_entries`."""
+    return [
+        (entry.location, entry.skill_dir)
+        for entry in collect_source_entries(
+            sources, skill_name=skill_name, pick=pick, notes=notes
+        )
+    ]
 
 
 def reverse_convert(
@@ -423,16 +612,23 @@ def sync_skill_from(
     profile: SyncProfile,
     location: SkillLocation,
     skill_dir: Path,
+    *,
+    provenance: Path | None = None,
 ) -> list[ConversionResult]:
-    """Sync one skill from the harness where it lives to every other target."""
+    """Sync one skill from the harness where it lives to every other target.
+
+    ``provenance`` marks ``skill_dir`` as a staged merge: it is written to every
+    target (there is no harness copy to skip) and each copy records
+    ``provenance`` as its source instead of the staging directory.
+    """
     if pending_fetch(skill_dir) is not None or source_disappeared(skill_dir):
-        # The guards collect_source_skills applies also hold for the one skill
+        # The guards collect_source_entries applies also hold for the one skill
         # a watcher event pointed at.
         return []
     origin = _git_origin(location, skill_dir)
     results: list[ConversionResult] = []
     for target in profile.targets:
-        if (
+        if provenance is None and (
             target.format == location.format
             and os.path.realpath(target.path) == os.path.realpath(skill_dir.parent)
         ):
@@ -444,6 +640,8 @@ def sync_skill_from(
                 target.path,
                 validate=profile.validate,
                 source_git=origin,
+                provenance=provenance,
+                local_changes=provenance is not None,
             )
         )
     return results
@@ -454,8 +652,15 @@ def sync_profile(
     *,
     skill_name: str | None = None,
     pick: SourcePick | None = None,
+    merge: bool = False,
 ) -> list[ConversionResult]:
-    """Convert source skills (one or many harnesses) to all targets in a profile."""
+    """Convert source skills (one or many harnesses) to all targets in a profile.
+
+    ``merge`` combines copies edited in more than one harness instead of picking
+    one; see `collect_source_entries`.
+    """
+    if merge and pick is not None:
+        raise ValueError("Use pick or merge, not both")
     # A run killed outright cannot clean up the directory it was staging in.
     for target in profile.targets:
         sweep_stale_holders(target.path)
@@ -468,26 +673,37 @@ def sync_profile(
             "skill-bridge.yaml"
         )
 
-    notes: dict[str, str] = {}
-    entries = collect_source_skills(
-        sources, skill_name=skill_name, pick=pick, notes=notes
-    )
-    if not entries:
-        if skill_name:
+    stage = Path(tempfile.mkdtemp(prefix="skill-bridge-merge-")) if merge else None
+    try:
+        notes: dict[str, str] = {}
+        entries = collect_source_entries(
+            sources,
+            skill_name=skill_name,
+            pick=pick,
+            merge=merge,
+            stage=stage,
+            notes=notes,
+        )
+        if not entries:
             listed = ", ".join(s.describe() for s in sources)
-            raise FileNotFoundError(f"Skill '{skill_name}' not found in: {listed}")
-        listed = ", ".join(s.describe() for s in sources)
-        raise FileNotFoundError(f"No skills under: {listed}")
+            if skill_name:
+                raise FileNotFoundError(f"Skill '{skill_name}' not found in: {listed}")
+            raise FileNotFoundError(f"No skills under: {listed}")
 
-    results: list[ConversionResult] = []
-    for loc, skill_dir in entries:
-        produced = sync_skill_from(profile, loc, skill_dir)
-        note = notes.get(os.path.realpath(skill_dir))
-        if note and produced:
-            # Once per skill, not once per target: it describes the choice.
-            produced[0].warnings.append(note)
-        results.extend(produced)
-    return results
+        results: list[ConversionResult] = []
+        for entry in entries:
+            produced = sync_skill_from(
+                profile, entry.location, entry.skill_dir, provenance=entry.provenance
+            )
+            note = notes.get(os.path.realpath(entry.skill_dir))
+            if note and produced:
+                # Once per skill, not once per target: it describes the choice.
+                produced[0].warnings.append(note)
+            results.extend(produced)
+        return results
+    finally:
+        if stage is not None:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def run_sync(
@@ -496,13 +712,14 @@ def run_sync(
     *,
     skill_name: str | None = None,
     pick: SourcePick | None = None,
+    merge: bool = False,
     lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[ConversionResult]:
     """Convert every source to every target, under the profile's run lock."""
     config: BridgeConfig = load_config(config_path)
     profile = config.get_profile(profile_name)
     with exclusive_run(lock_path(config.config_path), wait=lock_wait):
-        return sync_profile(profile, skill_name=skill_name, pick=pick)
+        return sync_profile(profile, skill_name=skill_name, pick=pick, merge=merge)
 
 
 def run_prune(

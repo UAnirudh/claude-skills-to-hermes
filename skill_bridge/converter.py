@@ -88,7 +88,17 @@ def convert_skill(
     *,
     validate: bool = True,
     source_git: dict[str, str] | None = None,
+    provenance: Path | None = None,
+    local_changes: bool = False,
 ) -> ConversionResult:
+    """Convert one skill directory into ``target_format``.
+
+    ``provenance`` names the directory the copy should record as its source when
+    that is not the tree being converted: a merge stages its result in a
+    temporary directory, which must never be recorded because it will be gone by
+    the next run. ``local_changes`` marks a copy whose content the source cannot
+    reproduce, so a later source change is a decision rather than a refresh.
+    """
     load_exporters()
     bundle = load_skill(source)
     warnings: list[str] = []
@@ -99,7 +109,10 @@ def convert_skill(
 
     # Fingerprint the source before exporting, so `doctor` can tell a copy is
     # behind without converting anything again.
-    source_hash = tree_hash(bundle.root)
+    recorded = Path(provenance) if provenance is not None else bundle.root
+    source_hash = (
+        tree_hash(bundle.root) if recorded == bundle.root else tree_hash(recorded)
+    )
     exporter = get_exporter(target_format)
     out = Path(output_root or default_output_root(target_format))
     out.mkdir(parents=True, exist_ok=True)
@@ -114,10 +127,11 @@ def convert_skill(
             result.output_dir,
             source_format=bundle.source_format,
             target_format=target_format,
-            source_path=bundle.root,
+            source_path=recorded,
             source_hash=source_hash,
             output_hash=tree_hash(result.output_dir),
             source_git=source_git,
+            local_changes=local_changes,
         )
         final_dir = out / Path(result.output_dir).relative_to(holder)
         _swap_into_place(Path(result.output_dir), final_dir, holder=holder)

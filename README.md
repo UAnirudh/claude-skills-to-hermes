@@ -93,7 +93,7 @@ Safety rules that make automatic import safe to re-run:
 * a copy whose source was deleted or renamed can be removed with `sync --prune` (or `uninstall`), and a skill your harness wrote itself is never deleted;
 * both the marker and the config say **where the source sits inside the tree**, not only on this machine, so a repository with generated copies can be cloned to another path or another operating system and still find its sources: doctor checks the copies instead of calling them stale, and `sync --prune` does not delete them;
 * when several harnesses store skills in the same folder (`.agents/skills` is shared by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Cline, Amp, Zed, Kilo Code, Warp), the destination folder is never treated as a source;
-* duplicate skill names across harnesses are imported once, from the first harness in source order (`sync --newest` takes the copy edited last, `sync --prefer <harness>` names the one to use instead);
+* duplicate skill names across harnesses are imported once, from the first harness in source order (`sync --newest` takes the copy edited last, `sync --prefer <harness>` names the one to use instead, and `sync --merge` combines the copies when more than one was edited);
 
 ## Supported harnesses
 
@@ -175,6 +175,7 @@ skill-bridge watch                   # re-sync on file changes
 skill-bridge sync --skill my-skill   # sync one skill
 skill-bridge sync --newest           # two harnesses hold a skill: take the copy edited last
 skill-bridge sync --prefer hermes    # ...or take the copy in a harness you name
+skill-bridge sync --merge            # ...or keep both copies' edits in one
 ```
 
 Two harnesses can hold a skill of the same name. By default `sync` reads the
@@ -186,14 +187,27 @@ editing `SKILL.md`. A copy Skill Bridge generated and nobody has touched since
 is not a candidate, so its fresh timestamp cannot beat your edit. Whether a copy
 was edited is judged by its contents, not its timestamps, so an editor that
 puts the old file time back cannot hide an edit from `--newest`.
-`--prefer <harness>`
-reads the copy in that harness. Either flag only changes which copy is read;
+`--prefer <harness>` reads the copy in that harness. Either flag only changes
+which copy is read;
 everything is still written to the profile's targets. When a copy someone edited
 would lose to one nobody touched, `sync` says so, names the harness it read and
 the two flags that change that. That warning is best-effort: it only looks at
 copies holding something newer than the marker Skill Bridge left (otherwise every
 `install --all` sync would fingerprint every shared skill), so an edit that also
 restored the old file times goes unmentioned — `--newest` still picks it up.
+
+`sync --merge` is for the case `--newest` cannot settle: both copies were
+edited. Each copy is compared with its recorded source converted again — the
+state both started from — and the two edits are combined, so work on different
+lines all survives. Where the copies disagree, the synced copy keeps both
+versions between `<<<<<<<` and `>>>>>>>` markers and `sync` names the files; a
+copy written for another harness format is converted into the format being
+merged first, so the two are compared like with like. The merge only reads the
+copies: the result is built in a temporary directory and written to the
+profile's targets like any other sync, so a copy that is not a target is never
+modified. A copy whose marker cannot name a source — a hand-written skill, or
+one from an older version — has no ancestor to merge against, and that skill
+falls back to `--newest`.
 
 `sync --all-profiles` runs every profile in the config in turn — the
 `auto-import` one `install` wrote plus any of your own — each under the
@@ -469,7 +483,7 @@ skill-bridge validate <skill-dir> [--harness <fmt> [--fail-on-lossy]]
 skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
-skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune [--dry-run]] [--lock-timeout S]
+skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune [--dry-run]] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]

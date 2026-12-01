@@ -1506,6 +1506,14 @@ def reverse_cmd(
     help="With duplicate skill names: sync the copy edited most recently",
 )
 @click.option(
+    "--merge",
+    is_flag=True,
+    help=(
+        "With duplicate skill names: three-way merge the copies edited in "
+        "several harnesses"
+    ),
+)
+@click.option(
     "--all-profiles",
     is_flag=True,
     help="Sync every profile in the config, in turn",
@@ -1527,6 +1535,7 @@ def sync_cmd(
     dry_run: bool,
     prefer: str | None,
     newest: bool,
+    merge: bool,
     all_profiles: bool,
     lock_timeout: float,
 ) -> None:
@@ -1535,6 +1544,10 @@ def sync_cmd(
         raise click.UsageError("--dry-run only applies together with --prune")
     if prefer and newest:
         raise click.UsageError("Use --prefer <harness> or --newest, not both")
+    if merge and (prefer or newest):
+        raise click.UsageError(
+            "Use --merge, --prefer <harness> or --newest, not more than one"
+        )
     if all_profiles:
         if profile:
             raise click.UsageError("Use --profile NAME or --all-profiles, not both")
@@ -1558,6 +1571,7 @@ def sync_cmd(
                     dry_run=dry_run,
                     prefer=prefer,
                     newest=newest,
+                    merge=merge,
                     lock_timeout=lock_timeout,
                 )
             except SystemExit as exc:
@@ -1602,6 +1616,7 @@ def sync_cmd(
                 config_path=config,
                 skill_name=skill_name,
                 pick=pick,
+                merge=merge,
                 lock_wait=lock_timeout,
             )
         except (FileNotFoundError, RemoteError) as exc:

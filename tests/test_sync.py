@@ -400,6 +400,133 @@ def test_a_unique_skill_name_gets_no_duplicate_note(tmp_path):
     assert not [w for result in results for w in result.warnings if "'only-one'" in w]
 
 
+def _replace_text(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert old in text, old
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _generated_copies(
+    tmp_path: Path, *formats: AgentFormat
+) -> tuple[SyncProfile, list[Path]]:
+    """One origin skill converted into each format, plus a profile to merge them."""
+    origin = tmp_path / "origin" / "demo"
+    origin.mkdir(parents=True)
+    (origin / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph of the body.\n\n"
+        "Second paragraph of the body.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+    roots = [tmp_path / f"copy-{index}" for index in range(len(formats))]
+    sync_profile(
+        SyncProfile(
+            name="origin",
+            source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=origin.parent),
+            targets=[
+                SkillLocation(format=fmt, path=root)
+                for fmt, root in zip(formats, roots)
+            ],
+        )
+    )
+    merge_profile = SyncProfile(
+        name="merge",
+        sources=[
+            SkillLocation(format=fmt, path=root) for fmt, root in zip(formats, roots)
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=tmp_path / "out")],
+    )
+    return merge_profile, [root / "demo" for root in roots]
+
+
+def test_merge_keeps_edits_from_both_copies(tmp_path):
+    """Two edited copies survive together instead of one winning."""
+    profile, (first, second) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.CLAUDE_CODE
+    )
+    _replace_text(
+        first / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, edited in the first harness.",
+    )
+    _replace_text(
+        second / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, edited in the second harness.",
+    )
+    before = (tree_hash(first), tree_hash(second))
+
+    sync_profile(profile, merge=True)
+
+    synced = (tmp_path / "out" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert "edited in the first harness" in synced
+    assert "edited in the second harness" in synced
+    assert "<<<<<<<" not in synced
+    # The merge reads the copies; nothing was merged into a source directory.
+    assert (tree_hash(first), tree_hash(second)) == before
+
+
+def test_merge_writes_conflict_markers_and_says_where(tmp_path):
+    profile, (first, second) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.CLAUDE_CODE
+    )
+    _replace_text(
+        first / "SKILL.md",
+        "Second paragraph of the body.",
+        "Second paragraph, as the first harness sees it.",
+    )
+    _replace_text(
+        second / "SKILL.md",
+        "Second paragraph of the body.",
+        "Second paragraph, as the second harness sees it.",
+    )
+
+    results = sync_profile(profile, merge=True)
+
+    synced = (tmp_path / "out" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert "<<<<<<<" in synced and ">>>>>>>" in synced
+    assert "=======" in synced
+    assert "as the first harness sees it." in synced
+    assert "as the second harness sees it." in synced
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    assert "merged from" in notes[0]
+    assert "conflict markers" in notes[0]
+
+
+def test_merge_brings_a_copy_written_in_another_format_together(tmp_path):
+    """Hermes and Claude Code write the same skill differently; merge anyway."""
+    profile, (claude, hermes) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.HERMES
+    )
+    _replace_text(
+        claude / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, edited in Claude Code.",
+    )
+    _replace_text(
+        hermes / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, edited in Hermes.",
+    )
+
+    sync_profile(profile, merge=True)
+
+    synced = (tmp_path / "out" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert "edited in Claude Code" in synced
+    assert "edited in Hermes" in synced
+
+
+def test_merge_without_a_baseline_keeps_the_edited_copy(tmp_path):
+    """No recorded source means no ancestor: fall back to the newest copy."""
+    profile, target = _shared_generated_profile(tmp_path, edited_in="hermes")
+
+    sync_profile(profile, merge=True)
+
+    assert "hermes copy" in _synced_skill(target)
+
+
 def test_cli_sync_prefers_a_harness_and_can_follow_the_newest_edit(tmp_path):
     claude, hermes = tmp_path / "claude", tmp_path / "hermes"
     _mark_generated(_write_copy(claude, "demo", "claude copy", seen_at=_EARLY))
@@ -484,6 +611,36 @@ def test_cli_sync_all_profiles_syncs_each_profile(tmp_path):
     )
     assert both.exit_code == 2
     assert "not both" in both.output
+
+
+def test_cli_sync_merge_is_its_own_choice(tmp_path):
+    source = tmp_path / "source"
+    _write_copy(source, "demo", "only copy", seen_at=_EARLY)
+    target = tmp_path / "target"
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "source": {"format": "claude-code", "path": str(source)},
+                        "targets": [{"format": "hermes", "path": str(target)}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(main, ["sync", "--config", str(config), "--merge"])
+
+    assert result.exit_code == 0, result.output
+    assert (target / "demo" / "SKILL.md").is_file()
+
+    both = CliRunner().invoke(main, ["sync", "--merge", "--newest"])
+    assert both.exit_code == 2
+    assert "not more than one" in both.output
 
 
 def test_cli_sync_all_profiles_finishes_the_rest_when_one_fails(tmp_path):
