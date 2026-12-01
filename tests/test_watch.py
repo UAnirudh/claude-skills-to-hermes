@@ -340,6 +340,33 @@ def test_watch_cli_reports_a_refused_copy_as_skipped(tmp_path, home, monkeypatch
     assert "conflict markers" in result.output
 
 
+def test_watch_merges_a_copy_written_by_a_merge(home, monkeypatch):
+    """A resolved copy is combined with the other harnesses, not fanned out."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    skill = write_skill(claude, "demo")
+    # What a merge leaves behind, and what resolving one keeps: the copy says a
+    # merge wrote it, so the next change to it must not overwrite anybody.
+    write_marker(
+        skill,
+        source_format=AgentFormat.CLAUDE_CODE,
+        target_format=AgentFormat.CLAUDE_CODE,
+        local_changes=True,
+    )
+    profile = auto_import_config(AgentFormat.HERMES).get_profile(None)
+    calls: list[dict] = []
+
+    def fake_sync(_profile, **kwargs):
+        calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(watch, "sync_profile", fake_sync)
+    handler = watch.SkillWatchHandler(profile, debounce_seconds=0.0)
+    handler.trigger("SKILL.md", changed_paths=[skill / "SKILL.md"])
+
+    assert calls and calls[0].get("merge") is True
+    assert calls[0].get("skill_name") == "demo"
+
+
 def test_trigger_reports_errors_without_dying(home):
     profile = auto_import_config(AgentFormat.HERMES).get_profile(None)  # no sources at all
 

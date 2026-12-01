@@ -553,6 +553,16 @@ def _merge_fallback_note(
     return note
 
 
+def merge_written(skill_dir: Path) -> bool:
+    """True when a merge — or an accept — wrote this copy.
+
+    Those copies carry a decision rather than a hand edit: merged text, or a
+    conflict somebody resolved. A plain sync must not write one over the other
+    harnesses' copies, so `collect_source_entries` merges them instead.
+    """
+    return bool(read_marker(skill_dir).get("local-changes"))
+
+
 def _unresolved_markers(skill_dir: Path) -> list[tuple[str, int]]:
     """Conflict markers in a copy a merge or an accept wrote, if any.
 
@@ -563,7 +573,7 @@ def _unresolved_markers(skill_dir: Path) -> list[tuple[str, int]]:
     creates. `doctor` reads every copy, so a marker somebody pasted into a
     hand-written skill is still reported there.
     """
-    if not read_marker(skill_dir).get("local-changes"):
+    if not merge_written(skill_dir):
         return []
     return conflict_files(skill_dir)
 
@@ -617,8 +627,10 @@ def collect_source_entries(
     default, and ``pick`` decides instead when there is more than one copy.
     ``merge`` combines the copies that were each edited against a regenerated
     baseline instead, falling back to the chosen copy when it cannot and noting
-    why. ``notes`` receives, per chosen skill directory, what sync should say
-    about it.
+    why. A copy a merge wrote is combined with the other copies even without
+    ``merge``: that is how a conflict somebody resolved by hand reaches the
+    other harnesses without writing over their edits. ``notes`` receives, per
+    chosen skill directory, what sync should say about it.
     """
     order, by_slug = _group_candidates(sources, skill_name)
     entries: list[_ChosenCopy] = []
@@ -635,8 +647,16 @@ def collect_source_entries(
         ]
         if clean:
             candidates = clean
+        chosen = _pick_copy(candidates, pick)
+        # A copy a merge wrote is a decision about this skill, and a plain sync
+        # would write it over whatever the other harnesses hold. Combining the
+        # two keeps their edits: the copy somebody just resolved a conflict in
+        # is exactly the case that matters.
+        combining = merge or (
+            pick is None and len(candidates) > 1 and merge_written(chosen[1])
+        )
         why_not: str | None = None
-        if merge and len(candidates) > 1:
+        if combining and len(candidates) > 1:
             merged, why_not = _merge_candidates(slug, candidates, stage)
             if merged is not None:
                 if notes is not None and merged.conflicts:
@@ -787,7 +807,13 @@ def sync_profile(
             "skill-bridge.yaml"
         )
 
-    stage = Path(tempfile.mkdtemp(prefix="skill-bridge-merge-")) if merge else None
+    # A copy a merge wrote is combined even on a plain sync, so the staging
+    # directory is needed whenever two harnesses could hold one skill.
+    stage = (
+        Path(tempfile.mkdtemp(prefix="skill-bridge-merge-"))
+        if merge or len(sources) > 1
+        else None
+    )
     try:
         notes: dict[str, str] = {}
         entries = collect_source_entries(

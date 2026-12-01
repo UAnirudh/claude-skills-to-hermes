@@ -697,6 +697,70 @@ def test_cli_sync_reports_a_refused_copy_as_skipped(tmp_path):
     assert "(1 skipped)" in result.output
 
 
+def test_a_resolved_conflict_is_merged_with_other_harness_edits(tmp_path):
+    """Resolving a conflict must not write over another harness's edit."""
+    origin = tmp_path / "origin" / "demo"
+    origin.mkdir(parents=True)
+    (origin / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph of the body.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+    roots = {name: tmp_path / name for name in ("claude", "hermes", "codex")}
+    locations = [
+        SkillLocation(format=AgentFormat.CLAUDE_CODE, path=root)
+        for root in roots.values()
+    ]
+    sync_profile(
+        SyncProfile(
+            name="origin",
+            source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=origin.parent),
+            targets=locations,
+        )
+    )
+    _replace_text(
+        roots["claude"] / "demo" / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, Claude's version.",
+    )
+    _replace_text(
+        roots["hermes"] / "demo" / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, Hermes' version.",
+    )
+    # A merge that conflicts: both harnesses now hold the same two sides.
+    sync_profile(
+        SyncProfile(
+            name="merge", sources=locations[:2], targets=locations[:2]
+        ),
+        merge=True,
+    )
+    assert "<<<<<<<" in (roots["claude"] / "demo" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    # A third harness edits elsewhere, and the user resolves the conflict.
+    _replace_text(
+        roots["codex"] / "demo" / "SKILL.md",
+        "Third paragraph of the body.",
+        "Third paragraph, edited later in Codex.",
+    )
+    (roots["claude"] / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph, resolved in Claude Code.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+
+    sync_profile(SyncProfile(name="fan-out", sources=locations, targets=locations))
+
+    for name in roots:
+        synced = (roots[name] / "demo" / "SKILL.md").read_text(encoding="utf-8")
+        assert "First paragraph, resolved in Claude Code." in synced
+        assert "Third paragraph, edited later in Codex." in synced
+        assert "<<<<<<<" not in synced
+
+
 def test_merge_on_an_install_all_profile_rewrites_every_target(
     tmp_path, monkeypatch
 ):

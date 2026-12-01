@@ -211,7 +211,9 @@ falls back to `--newest`, saying which copy it kept and which edits were not
 combined. A copy that still holds those markers is not a source for anything
 else: `sync` and `watch` skip it and name the file to resolve, so one
 unresolved conflict cannot spread to the other harnesses, and `doctor` reports
-it until it is resolved.
+it until it is resolved. Once you resolve one by hand, the next plain `sync`
+merges that copy with the other harnesses' copies instead of writing over
+their edits, so a resolution propagates without costing anybody work.
 
 `sync --all-profiles` runs every profile in the config in turn — the
 `auto-import` one `install` wrote plus any of your own — each under the

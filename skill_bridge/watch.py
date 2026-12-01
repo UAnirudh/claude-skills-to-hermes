@@ -14,6 +14,7 @@ from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.models import ConversionResult
 from skill_bridge.prune import RemovalItem, apply_removals, plan_removals
 from skill_bridge.sync import (
+    merge_written,
     profile_sources,
     sources_include_targets,
     sync_profile,
@@ -294,7 +295,9 @@ class SkillWatchHandler:
         which stops an edit from being overwritten by an older copy — but it
         never combines two. With merge on, the changed skill goes through the
         same three-way merge `sync --merge` runs, scoped to that one skill, so a
-        single edit still simply wins and two edits come together.
+        single edit still simply wins and two edits come together. The same
+        applies to a copy a merge wrote, which `_sync` routes here on its own:
+        resolving a conflict must not write over another harness's edits.
         """
         try:
             return sync_profile(self.profile, skill_name=skill_dir.name, merge=True)
@@ -332,7 +335,7 @@ class SkillWatchHandler:
             if key in seen:
                 continue
             seen.add(key)
-            if self.merge:
+            if self.merge or merge_written(skill_dir):
                 results.extend(self._merged_skill(skill_dir))
             else:
                 results.extend(sync_skill_from(self.profile, location, skill_dir))
