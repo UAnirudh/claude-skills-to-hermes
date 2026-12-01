@@ -39,6 +39,7 @@ from skill_bridge.diff import diff_profile, render as render_diff
 from skill_bridge.lint import lint_matrix, lint_skill
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, LockTimeout
 from skill_bridge.doctor import (
+    CONFLICTED,
     EDITED,
     LOSSY,
     OUTDATED,
@@ -153,6 +154,12 @@ DOCTOR_SECTIONS = (
         "bright_black",
     ),
     (STALE, "Source gone", "skill-bridge sync --prune removes these", "red"),
+    (
+        CONFLICTED,
+        "Unresolved merge conflicts",
+        "edit the markers out, then skill-bridge accept",
+        "bright_red",
+    ),
     (OUT_OF_SYNC, "Out of sync", "--fix refreshes these from their source", "yellow"),
     (
         OUTDATED,
@@ -179,6 +186,7 @@ def _print_doctor(report: DoctorReport) -> None:
             )
     unfetched = len(report.of_kind(UNFETCHED))
     stale = len(report.of_kind(STALE))
+    conflicted = len(report.of_kind(CONFLICTED))
     behind = len(report.of_kind(OUT_OF_SYNC))
     outdated = len(report.of_kind(OUTDATED))
     edited = len(report.of_kind(EDITED))
@@ -196,6 +204,10 @@ def _print_doctor(report: DoctorReport) -> None:
         f"{edited} edited",
         f"{lossy} lossy",
     ]
+    if conflicted:
+        # Named only when it happened, like `not fetched`: a merge conflict is
+        # rare enough that a zero about it is noise on every other run.
+        parts.insert(0, f"{conflicted} conflicted")
     if unfetched:
         # Named only when it happened: a machine that has every checkout does
         # not need a zero about a state it is not in.

@@ -18,9 +18,16 @@ from click.testing import CliRunner
 from skill_bridge import cache
 from skill_bridge.cli import main
 from skill_bridge.config import SkillLocation
-from skill_bridge.doctor import EDITED, LOSSY, OUT_OF_SYNC, STALE, diagnose
+from skill_bridge.doctor import (
+    CONFLICTED,
+    EDITED,
+    LOSSY,
+    OUT_OF_SYNC,
+    STALE,
+    diagnose,
+)
 from skill_bridge.models import AgentFormat
-from skill_bridge.provenance import tree_hash, write_marker
+from skill_bridge.provenance import bless_marker, tree_hash, write_marker
 from skill_bridge.sync import run_sync
 
 
@@ -387,6 +394,68 @@ def test_fix_leaves_lossy_findings_alone(tmp_path):
     assert "Lossy fields" in result.output
 
 
+def test_doctor_names_a_copy_still_holding_merge_conflict_markers(tmp_path):
+    """A merged copy matches its own fingerprint, so only its content shows it."""
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    copy = target / "demo" / "SKILL.md"
+    copy.write_text(
+        copy.read_text(encoding="utf-8")
+        + "\n<<<<<<< claude-code\nFirst paragraph.\n=======\n"
+        "First paragraph, as Hermes has it.\n>>>>>>> hermes\n",
+        encoding="utf-8",
+    )
+    # What a merge does: it writes the markers and fingerprints the copy with
+    # them, so the drift checks read it as clean.
+    bless_marker(target / "demo", source=source / "demo")
+
+    report = diagnose(hermes(target))
+
+    assert [finding.kind for finding in report.findings] == [CONFLICTED]
+    finding = report.findings[0]
+    assert finding.files[0].name == "SKILL.md"
+    lines = copy.read_text(encoding="utf-8").splitlines()
+    assert lines[finding.files[0].line - 1].startswith("<<<<<<< claude-code")
+    assert "resolve them" in finding.detail
+    assert report.drift == report.findings
+    assert report.fixable == []  # `--fix` must not refresh over a decision
+
+    strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
+    assert strict.exit_code == 1, strict.output
+    assert "Unresolved merge conflicts" in strict.output
+    assert "SKILL.md (line" in strict.output
+    assert "conflicted" in strict.output
+
+    payload = json.loads(
+        CliRunner()
+        .invoke(main, ["doctor", "--config", str(config), "--json"])
+        .output
+    )
+    assert payload["counts"]["conflicted"] == 1
+    assert payload["findings"][0]["kind"] == CONFLICTED
+    assert payload["findings"][0]["files"][0]["name"] == "SKILL.md"
+
+
+def test_a_skill_that_only_documents_conflict_markers_is_not_flagged(tmp_path):
+    """A fenced example is prose, not a merge somebody has to finish."""
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    skill = write_skill(source, "git-help")
+    (skill / "SKILL.md").write_text(
+        (skill / "SKILL.md").read_text(encoding="utf-8")
+        + "\nBoth sides look like this:\n\n```\n<<<<<<< ours\nmine\n=======\n"
+        "theirs\n>>>>>>> theirs\n```\n",
+        encoding="utf-8",
+    )
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+
+    report = diagnose(hermes(target))
+
+    assert report.clean, report.findings
+
+
 def test_json_output_carries_the_findings_and_the_strict_exit_code(tmp_path):
     source, target = tmp_path / "src", tmp_path / "tgt"
     write_skill(source, "behind")
@@ -420,6 +489,7 @@ def test_json_output_carries_the_findings_and_the_strict_exit_code(tmp_path):
         "stale": 0,
         "out-of-sync": 1,
         "edited": 1,
+        "conflicted": 0,
         "lossy": 1,
         "outdated": 0,
     }

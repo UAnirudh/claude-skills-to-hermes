@@ -20,7 +20,7 @@ Every major coding agent now uses the same core format: a folder with `SKILL.md`
 | Profile-based sync | `skill-bridge sync` |
 | Delete copies whose source was deleted or renamed | `skill-bridge sync --prune` |
 | Remove everything Skill Bridge added to a harness | `skill-bridge uninstall --harness hermes` |
-| Check for stale, out-of-sync and lossy skills | `skill-bridge doctor` |
+| Check for stale, out-of-sync, conflicted and lossy skills | `skill-bridge doctor` |
 | Live watch mode | `skill-bridge watch` |
 | Batch all skills | `skill-bridge batch ~/.claude/skills --all-agents` |
 
@@ -309,8 +309,14 @@ caught by the marker's fingerprints, with a fresh conversion as the fallback
 for copies from older versions; `sync` refreshes them), and frontmatter the
 target harness cannot express (parked in
 `metadata.skill-bridge.extra`, so nothing can restore it in place).
-`doctor --strict` exits 1 for the first two — the drift a command can fix — so
-CI can gate on it; lossy fields are reported but never fail the gate.
+A copy a merge left holding `<<<<<<<` markers is reported as `conflicted`, with
+the file and line to resolve: those markers were written by skill-bridge and
+fingerprinted with the copy, so the drift checks alone would never mention them.
+Resolve them in the copy and `skill-bridge accept` records the result; `--fix`
+leaves a conflicted copy alone rather than refreshing over the decision.
+`doctor --strict` exits 1 for the first two — the drift a command can fix — and
+for a conflicted copy, which needs a person; lossy fields are reported but never
+fail the gate.
 `doctor --fix` applies those two fixes for you (the same guarded paths as
 `sync --prune` and `sync`), re-checks the profile, and reports what is left.
 A copy edited after it was written is never refreshed — the marker's

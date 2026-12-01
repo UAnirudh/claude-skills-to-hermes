@@ -7,7 +7,8 @@ Three questions a user actually asks about their installed skills:
   ``sync`` rewrites it);
 * did the conversion lose frontmatter the target harness cannot express;
 * was the copy written by the skill-bridge that is running now, or has a
-  converter fix since then never reached it.
+  converter fix since then never reached it;
+* did a merge leave conflict markers in it for somebody to resolve.
 
 The first two are drift and can be fixed by a command; the third is a property
 of the format pair, so it is reported but never treated as drift. A copy whose
@@ -52,6 +53,14 @@ EDITED = "edited"
 LOSSY = "lossy"
 #: Written by a different, older skill-bridge than the one running.
 OUTDATED = "outdated"
+#: A copy a merge left holding `<<<<<<<` markers somebody has to resolve.
+CONFLICTED = "conflicted"
+
+#: git's markers as `merge_trees` writes them: the opener and closer carry the
+#: side they come from, and the middle line is bare.
+CONFLICT_OPEN = b"<<<<<<< "
+CONFLICT_MIDDLE = b"======="
+CONFLICT_CLOSE = b">>>>>>> "
 
 #: Version of the `doctor --json` document. Bumped whenever a consumer could
 #: notice a change: a field removed or renamed, a type changed, a new required
@@ -62,9 +71,9 @@ REPORT_VERSION = 1
 #: Findings a command can fix without guessing what the user meant.
 FIXABLE_KINDS = (STALE, OUT_OF_SYNC)
 #: Findings that mean the installed copies are not what the sources say, and
-#: so fail `--strict`. EDITED belongs here because it needs a human decision,
-#: not because a command should resolve it.
-DRIFT_KINDS = (STALE, OUT_OF_SYNC, EDITED)
+#: so fail `--strict`. EDITED and CONFLICTED belong here because they need a
+#: human decision, not because a command should resolve them.
+DRIFT_KINDS = (STALE, OUT_OF_SYNC, EDITED, CONFLICTED)
 
 
 @dataclass(frozen=True)
@@ -159,6 +168,49 @@ def _compare_files(
     for name in sorted(set(expected) - set(actual)):
         differences.append(FileDifference(name, MISSING))
     return differences
+
+
+def _conflict_files(skill_dir: Path) -> list[FileDifference]:
+    """Files in a copy that still carry merge conflict markers.
+
+    `sync --merge` writes both sides between git's markers where two harnesses
+    disagreed, and then fingerprints the copy as written — so every drift check
+    here sees a clean copy and nothing else would point a person at it. Reading
+    every file is what makes those copies findable without grepping each
+    harness by hand; the line is the file's first marker.
+
+    A whole ``<<<<<<<`` / ``=======`` / ``>>>>>>>`` run in that order, outside
+    a fenced code block, is what counts: a skill that merely documents the
+    markers in an example is prose, not a merge somebody has to finish.
+    """
+    files = tree_files(skill_dir) or {}
+    found: list[FileDifference] = []
+    for name, data in files.items():
+        if b"\0" in data:
+            continue  # binary: nothing to resolve in it
+        opener = separator = None
+        fenced = False
+        for number, line in enumerate(data.splitlines(), start=1):
+            if line.lstrip().startswith((b"```", b"~~~")):
+                fenced = not fenced
+                continue
+            if fenced:
+                continue
+            if opener is None:
+                if line.startswith(CONFLICT_OPEN):
+                    opener = number
+            elif separator is None:
+                if line.rstrip() == CONFLICT_MIDDLE:
+                    separator = number
+            elif line.startswith(CONFLICT_CLOSE):
+                found.append(FileDifference(name, CHANGED, opener))
+                break
+    return found
+
+
+def _describe_conflicts(files: list[FileDifference]) -> str:
+    where = ", ".join(f"{item.name} (line {item.line})" for item in files)
+    return f"merge conflict markers left in {where}; resolve them, then skill-bridge accept"
 
 
 def _describe_difference(differences: list[FileDifference]) -> str:
@@ -378,21 +430,40 @@ class _Pass:
             bundle = None
         lost = lossy_fields(bundle.frontmatter, target) if bundle is not None else []
 
-        difference = _difference(skill_dir, source, target)
-        if difference is not None:
-            kind, detail, files = difference
+        conflicts = _conflict_files(skill_dir)
+        if conflicts:
+            # Reported instead of drift, not as well as: a merge wrote those
+            # markers and fingerprinted the copy with them, so the drift checks
+            # see nothing wrong, and `--fix` must not refresh over a copy
+            # somebody still has to resolve.
             report.findings.append(
-                Finding(kind, skill_dir.name, target, skill_dir, detail, files)
+                Finding(
+                    CONFLICTED,
+                    skill_dir.name,
+                    target,
+                    skill_dir,
+                    _describe_conflicts(conflicts),
+                    conflicts,
+                )
             )
         else:
-            # Only a copy with nothing else wrong is worth a version note: when
-            # it already needs a sync, that finding is the one to act on, and a
-            # second line about the same copy is noise.
-            stale_version = _outdated(skill_dir)
-            if stale_version is not None:
+            difference = _difference(skill_dir, source, target)
+            if difference is not None:
+                kind, detail, files = difference
                 report.findings.append(
-                    Finding(OUTDATED, skill_dir.name, target, skill_dir, stale_version)
+                    Finding(kind, skill_dir.name, target, skill_dir, detail, files)
                 )
+            else:
+                # Only a copy with nothing else wrong is worth a version note:
+                # when it already needs a sync, that finding is the one to act
+                # on, and a second line about the same copy is noise.
+                stale_version = _outdated(skill_dir)
+                if stale_version is not None:
+                    report.findings.append(
+                        Finding(
+                            OUTDATED, skill_dir.name, target, skill_dir, stale_version
+                        )
+                    )
         if lost:
             report.findings.append(
                 Finding(LOSSY, skill_dir.name, target, skill_dir, ", ".join(lost))
@@ -543,9 +614,10 @@ def report_schema() -> dict[str, object]:
         return {
             "type": "object",
             "additionalProperties": False,
-            # `outdated` came after version 1 was published, so it is optional
-            # here: a document written before it still validates, and a
-            # consumer that has never heard of it can ignore the key.
+            # `outdated` and `conflicted` came after version 1 was published, so
+            # they are optional here: a document written before them still
+            # validates, and a consumer that has never heard of them can ignore
+            # the keys.
             "required": [STALE, OUT_OF_SYNC, EDITED, LOSSY],
             "properties": {
                 kind: count
@@ -554,6 +626,7 @@ def report_schema() -> dict[str, object]:
                     STALE,
                     OUT_OF_SYNC,
                     EDITED,
+                    CONFLICTED,
                     LOSSY,
                     OUTDATED,
                 )
@@ -614,7 +687,14 @@ def report_schema() -> dict[str, object]:
                     ],
                     "properties": {
                         "kind": {
-                            "enum": [STALE, OUT_OF_SYNC, EDITED, LOSSY, OUTDATED]
+                            "enum": [
+                                STALE,
+                                OUT_OF_SYNC,
+                                EDITED,
+                                CONFLICTED,
+                                LOSSY,
+                                OUTDATED,
+                            ]
                         },
                         "skill": {"type": "string"},
                         "target": {"type": "string"},
@@ -693,7 +773,15 @@ def _finding_dict(
 def _counts(report: DoctorReport) -> dict[str, int]:
     return {
         kind: len(report.of_kind(kind))
-        for kind in (UNFETCHED, STALE, OUT_OF_SYNC, EDITED, LOSSY, OUTDATED)
+        for kind in (
+            UNFETCHED,
+            STALE,
+            OUT_OF_SYNC,
+            EDITED,
+            CONFLICTED,
+            LOSSY,
+            OUTDATED,
+        )
     }
 
 
@@ -742,7 +830,16 @@ def profiles_to_dict(
     once, under the profile that checked it.
     """
     totals = {
-        kind: 0 for kind in (UNFETCHED, STALE, OUT_OF_SYNC, EDITED, LOSSY, OUTDATED)
+        kind: 0
+        for kind in (
+            UNFETCHED,
+            STALE,
+            OUT_OF_SYNC,
+            EDITED,
+            CONFLICTED,
+            LOSSY,
+            OUTDATED,
+        )
     }
     findings: list[dict[str, object]] = []
     summaries: list[dict[str, object]] = []

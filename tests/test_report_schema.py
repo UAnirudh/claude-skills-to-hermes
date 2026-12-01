@@ -18,6 +18,7 @@ from skill_bridge.cli import main
 from skill_bridge.config import load_config
 from skill_bridge.doctor import (
     CHANGED,
+    CONFLICTED,
     EDITED,
     EXTRA,
     FileDifference,
@@ -120,6 +121,7 @@ def full_report() -> DoctorReport:
         (STALE, "gone"),
         (OUT_OF_SYNC, "stale"),
         (EDITED, "edited"),
+        (CONFLICTED, "conflicted"),
         (LOSSY, "lossy"),
         (OUTDATED, "outdated"),
     ):
@@ -161,11 +163,20 @@ def test_the_schema_names_every_finding_kind():
     kinds = report_schema()["properties"]["findings"]["items"]["properties"]["kind"]
     counts = report_schema()["properties"]["counts"]
 
-    assert kinds["enum"] == [STALE, OUT_OF_SYNC, EDITED, LOSSY, OUTDATED]
-    # `outdated` arrived after version 1 was published, so it is described but
-    # not required: a document written before it still has to validate.
+    assert kinds["enum"] == [
+        STALE,
+        OUT_OF_SYNC,
+        EDITED,
+        CONFLICTED,
+        LOSSY,
+        OUTDATED,
+    ]
+    # `outdated` and `conflicted` arrived after version 1 was published, so they
+    # are described but not required: a document written before them still has
+    # to validate.
     assert counts["required"] == [STALE, OUT_OF_SYNC, EDITED, LOSSY]
     assert counts["properties"][OUTDATED] == {"type": "integer", "minimum": 0}
+    assert counts["properties"][CONFLICTED] == {"type": "integer", "minimum": 0}
 
 
 def test_schema_needs_no_profile_and_prints_only_json(tmp_path, monkeypatch):
