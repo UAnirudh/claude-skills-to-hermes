@@ -237,9 +237,12 @@ class SkillWatchHandler:
         on_sync=None,
         on_error=None,
         on_prune=None,
+        merge: bool = False,
     ) -> None:
         self.profile = profile
         self.debounce_seconds = debounce_seconds
+        #: Combine copies edited in more than one harness instead of picking one.
+        self.merge = merge
         self.on_sync = on_sync
         self.on_error = on_error
         self.on_prune = on_prune
@@ -284,6 +287,20 @@ class SkillWatchHandler:
             self._report(self.on_prune, removed)
         return removed
 
+    def _merged_skill(self, skill_dir: Path) -> list[ConversionResult]:
+        """Sync one changed skill with every harness's edited copies merged in.
+
+        `sync_skill_from` fans the copy that just changed out to the others,
+        which stops an edit from being overwritten by an older copy — but it
+        never combines two. With merge on, the changed skill goes through the
+        same three-way merge `sync --merge` runs, scoped to that one skill, so a
+        single edit still simply wins and two edits come together.
+        """
+        try:
+            return sync_profile(self.profile, skill_name=skill_dir.name, merge=True)
+        except FileNotFoundError:
+            return []  # deleted between the event and the sync: prune owns that
+
     def _sync(self, paths: list[Path]) -> list[ConversionResult]:
         """Prune what a removal orphaned, then sync as usual.
 
@@ -298,6 +315,8 @@ class SkillWatchHandler:
         changed = [self._changed_skill(path) for path in present]
         if not changed or any(item is None for item in changed):
             try:
+                if self.merge:
+                    return sync_profile(self.profile, merge=True)
                 return sync_profile(self.profile)
             except FileNotFoundError:
                 if not _sources_exist(self.profile):
@@ -313,7 +332,10 @@ class SkillWatchHandler:
             if key in seen:
                 continue
             seen.add(key)
-            results.extend(sync_skill_from(self.profile, location, skill_dir))
+            if self.merge:
+                results.extend(self._merged_skill(skill_dir))
+            else:
+                results.extend(sync_skill_from(self.profile, location, skill_dir))
         return results
 
     def should_react(self, event) -> bool:
@@ -458,12 +480,14 @@ def watch_profile(
     on_error=None,
     on_prune=None,
     reload: Callable[[], SyncProfile | None] | None = None,
+    merge: bool = False,
 ) -> None:
     """Block and watch every source directory until interrupted.
 
     ``reload`` is asked at each rescan; returning a profile replaces the one
     being watched (targets, sources and validation follow the config file),
-    returning None means nothing changed.
+    returning None means nothing changed. ``merge`` survives a reload: it is how
+    this run was started, not something the config describes.
     """
     if not profile.targets:
         raise RuntimeError(f"Profile '{profile.name}' has no targets to sync to")
@@ -476,6 +500,7 @@ def watch_profile(
         on_sync=on_sync,
         on_error=on_error,
         on_prune=on_prune,
+        merge=merge,
     )
 
     class Handler(FileSystemEventHandler):
@@ -549,6 +574,7 @@ def watch_from_config(
     on_sync=None,
     on_error=None,
     on_prune=None,
+    merge: bool = False,
 ) -> None:
     config = load_config(config_path)
     profile = config.get_profile(profile_name)
@@ -561,4 +587,5 @@ def watch_from_config(
         on_error=on_error,
         on_prune=on_prune,
         reload=_config_reload(config.config_path, profile_name),
+        merge=merge,
     )

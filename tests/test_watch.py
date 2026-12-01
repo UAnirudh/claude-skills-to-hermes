@@ -11,6 +11,7 @@ from skill_bridge import agent_paths, watch
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.config import SkillLocation, SyncProfile, auto_import_config
 from skill_bridge.models import AgentFormat
+from skill_bridge.sync import sync_profile
 
 
 def write_skill(root: Path, name: str) -> Path:
@@ -182,6 +183,62 @@ def test_trigger_syncs_auto_profile(home):
 
     assert [r.skill_name for r in seen[0]] == ["auto-skill"]
     assert (global_skill_root(AgentFormat.HERMES) / "auto-skill" / "SKILL.md").is_file()
+
+
+def test_watch_with_merge_combines_copies_edited_in_two_harnesses(home):
+    """A watched sync with merge keeps both harnesses' edits, not just one."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    origin = home / "origin" / "demo"
+    origin.mkdir(parents=True)
+    (origin / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph of the body.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+    # Both copies are generated from one source, so each records an ancestor —
+    # and `install --all` writes them into the harnesses it also reads from.
+    sync_profile(
+        SyncProfile(
+            name="origin",
+            source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=origin.parent),
+            targets=[
+                SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+                SkillLocation(format=AgentFormat.HERMES, path=hermes),
+            ],
+        )
+    )
+    claude_skill = claude / "demo" / "SKILL.md"
+    hermes_skill = hermes / "demo" / "SKILL.md"
+    for path, old, new in (
+        (
+            claude_skill,
+            "First paragraph of the body.",
+            "First paragraph, edited in Claude Code.",
+        ),
+        (
+            hermes_skill,
+            "Third paragraph of the body.",
+            "Third paragraph, edited in Hermes.",
+        ),
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert old in text, old
+        path.write_text(text.replace(old, new), encoding="utf-8")
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+
+    handler = watch.SkillWatchHandler(profile, debounce_seconds=0.0, merge=True)
+    handler.trigger("SKILL.md", changed_paths=[claude_skill])
+
+    assert handler.last_error is None
+    for path in (claude_skill, hermes_skill):
+        synced = path.read_text(encoding="utf-8")
+        assert "edited in Claude Code" in synced
+        assert "edited in Hermes" in synced
+        assert "<<<<<<<" not in synced
 
 
 def test_trigger_reports_errors_without_dying(home):

@@ -452,6 +452,13 @@ failed. Editing `skill-bridge.yaml` while it runs is picked up within a couple
 of seconds: targets and sources added, changed or removed apply and a sync runs,
 while a file caught mid-save is ignored until it parses again.
 
+`watch --merge` runs every change through the same three-way merge as
+`sync --merge`: the skill that changed is combined with the other harnesses'
+edited copies instead of the changed copy simply overwriting them, and a lone
+edit still just wins. Merged files are written with the usual provenance marker,
+so a later change to the skill's source is a decision to make rather than a
+silent overwrite.
+
 ## Reverse conversion
 
 Pull skills from any harness into another:
@@ -491,7 +498,7 @@ skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
-skill-bridge watch [--profile NAME] [--debounce 1.0]
+skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge]
 skill-bridge batch <root> --all-agents | --to <format>
 skill-bridge paths <format> [--scope global|project|both]
 ```

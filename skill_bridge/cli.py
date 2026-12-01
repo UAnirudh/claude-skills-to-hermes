@@ -1706,7 +1706,15 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
 @click.option("--profile", default=None, help="Profile name from skill-bridge.yaml")
 @click.option("-c", "--config", type=click.Path(exists=True, path_type=Path), default=None)
 @click.option("--debounce", default=1.0, type=float, help="Seconds to debounce file changes")
-def watch_cmd(profile: str | None, config: Path | None, debounce: float) -> None:
+@click.option(
+    "--merge",
+    "merge",
+    is_flag=True,
+    help="Combine copies edited in more than one harness instead of picking one",
+)
+def watch_cmd(
+    profile: str | None, config: Path | None, debounce: float, merge: bool
+) -> None:
     """Watch source skills and re-sync to targets on change (Ctrl+C to stop)."""
     try:
         cfg = load_config(config)
@@ -1727,6 +1735,8 @@ def watch_cmd(profile: str | None, config: Path | None, debounce: float) -> None
             "[yellow]none found yet, waiting for one to appear[/yellow]"
         )
     console.print(f"[bold]Targets:[/bold] {', '.join(t.format.value for t in prof.targets)}")
+    if merge:
+        console.print("[bold]Edits:[/bold] merged across harnesses")
     console.print("Press Ctrl+C to stop.\n")
 
     def on_sync(reason, results):
@@ -1751,6 +1761,7 @@ def watch_cmd(profile: str | None, config: Path | None, debounce: float) -> None
             on_sync=on_sync,
             on_error=on_error,
             on_prune=on_prune,
+            merge=merge,
         )
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{exc}[/red]")
