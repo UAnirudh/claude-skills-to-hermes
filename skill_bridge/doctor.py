@@ -28,6 +28,7 @@ from pathlib import Path
 from skill_bridge import cache
 from skill_bridge.compat import lossy_fields
 from skill_bridge.config import SkillLocation, SyncProfile
+from skill_bridge.conflicts import conflict_files, describe_conflicts
 from skill_bridge.converter import sweep_stale_holders
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
 from skill_bridge.models import AgentFormat
@@ -55,12 +56,6 @@ LOSSY = "lossy"
 OUTDATED = "outdated"
 #: A copy a merge left holding `<<<<<<<` markers somebody has to resolve.
 CONFLICTED = "conflicted"
-
-#: git's markers as `merge_trees` writes them: the opener and closer carry the
-#: side they come from, and the middle line is bare.
-CONFLICT_OPEN = b"<<<<<<< "
-CONFLICT_MIDDLE = b"======="
-CONFLICT_CLOSE = b">>>>>>> "
 
 #: Version of the `doctor --json` document. Bumped whenever a consumer could
 #: notice a change: a field removed or renamed, a type changed, a new required
@@ -168,49 +163,6 @@ def _compare_files(
     for name in sorted(set(expected) - set(actual)):
         differences.append(FileDifference(name, MISSING))
     return differences
-
-
-def _conflict_files(skill_dir: Path) -> list[FileDifference]:
-    """Files in a copy that still carry merge conflict markers.
-
-    `sync --merge` writes both sides between git's markers where two harnesses
-    disagreed, and then fingerprints the copy as written — so every drift check
-    here sees a clean copy and nothing else would point a person at it. Reading
-    every file is what makes those copies findable without grepping each
-    harness by hand; the line is the file's first marker.
-
-    A whole ``<<<<<<<`` / ``=======`` / ``>>>>>>>`` run in that order, outside
-    a fenced code block, is what counts: a skill that merely documents the
-    markers in an example is prose, not a merge somebody has to finish.
-    """
-    files = tree_files(skill_dir) or {}
-    found: list[FileDifference] = []
-    for name, data in files.items():
-        if b"\0" in data:
-            continue  # binary: nothing to resolve in it
-        opener = separator = None
-        fenced = False
-        for number, line in enumerate(data.splitlines(), start=1):
-            if line.lstrip().startswith((b"```", b"~~~")):
-                fenced = not fenced
-                continue
-            if fenced:
-                continue
-            if opener is None:
-                if line.startswith(CONFLICT_OPEN):
-                    opener = number
-            elif separator is None:
-                if line.rstrip() == CONFLICT_MIDDLE:
-                    separator = number
-            elif line.startswith(CONFLICT_CLOSE):
-                found.append(FileDifference(name, CHANGED, opener))
-                break
-    return found
-
-
-def _describe_conflicts(files: list[FileDifference]) -> str:
-    where = ", ".join(f"{item.name} (line {item.line})" for item in files)
-    return f"merge conflict markers left in {where}; resolve them, then skill-bridge accept"
 
 
 def _describe_difference(differences: list[FileDifference]) -> str:
@@ -430,7 +382,7 @@ class _Pass:
             bundle = None
         lost = lossy_fields(bundle.frontmatter, target) if bundle is not None else []
 
-        conflicts = _conflict_files(skill_dir)
+        conflicts = conflict_files(skill_dir)
         if conflicts:
             # Reported instead of drift, not as well as: a merge wrote those
             # markers and fingerprinted the copy with them, so the drift checks
@@ -442,8 +394,13 @@ class _Pass:
                     skill_dir.name,
                     target,
                     skill_dir,
-                    _describe_conflicts(conflicts),
-                    conflicts,
+                    "merge conflict markers left in "
+                    f"{describe_conflicts(conflicts)}; resolve them, "
+                    "then skill-bridge accept",
+                    [
+                        FileDifference(name, CHANGED, line)
+                        for name, line in conflicts
+                    ],
                 )
             )
         else:

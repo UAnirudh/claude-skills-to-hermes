@@ -565,6 +565,104 @@ def test_merge_says_which_copy_it_kept_when_it_cannot_combine(tmp_path):
     assert "edits in hermes were not combined" in notes[0]
 
 
+def _merge_conflicted_copies(tmp_path: Path) -> tuple[Path, Path]:
+    """Two harness roots holding one skill that a merge left conflicted."""
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    origin = tmp_path / "origin" / "demo"
+    origin.mkdir(parents=True)
+    (origin / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: origin copy\n---\n\n# Demo\n\n"
+        "First paragraph of the body.\n\n"
+        "Third paragraph of the body.\n",
+        encoding="utf-8",
+    )
+    sync_profile(
+        SyncProfile(
+            name="origin",
+            source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=origin.parent),
+            targets=[
+                SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+                SkillLocation(format=AgentFormat.HERMES, path=hermes),
+            ],
+        )
+    )
+    _replace_text(
+        claude / "demo" / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, Claude's version.",
+    )
+    _replace_text(
+        hermes / "demo" / "SKILL.md",
+        "First paragraph of the body.",
+        "First paragraph, Hermes' version.",
+    )
+    sync_profile(
+        SyncProfile(
+            name="merge",
+            sources=[
+                SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+                SkillLocation(format=AgentFormat.HERMES, path=hermes),
+            ],
+            targets=[
+                SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+                SkillLocation(format=AgentFormat.HERMES, path=hermes),
+            ],
+        ),
+        merge=True,
+    )
+    for root in (claude, hermes):
+        assert "<<<<<<<" in (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    return claude, hermes
+
+
+def test_a_conflicted_copy_is_never_fanned_out_to_another_harness(tmp_path):
+    """Sync must not copy one unresolved conflict into every other harness."""
+    claude, hermes = _merge_conflicted_copies(tmp_path)
+    profile = SyncProfile(
+        name="fan-out",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=tmp_path / "out")],
+    )
+
+    results = sync_profile(profile)
+
+    assert not (tmp_path / "out" / "demo").exists()
+    notes = [w for result in results for w in result.warnings if "'demo'" in w]
+    assert len(notes) == 1, notes
+    assert "conflict markers" in notes[0]
+    assert "SKILL.md (line" in notes[0]
+    # The copies were read only: neither lost its markers to a rewrite.
+    for root in (claude, hermes):
+        assert "<<<<<<<" in (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_a_resolved_copy_of_the_same_skill_is_preferred(tmp_path):
+    """One clean copy is enough: sync reads it instead of refusing the skill."""
+    claude, hermes = _merge_conflicted_copies(tmp_path)
+    (hermes / "demo" / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: resolved in hermes\n---\n\n# Demo\n\n"
+        "First paragraph, resolved in Hermes.\n",
+        encoding="utf-8",
+    )
+    profile = SyncProfile(
+        name="fan-out",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=tmp_path / "out")],
+    )
+
+    sync_profile(profile)
+
+    synced = (tmp_path / "out" / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    assert "resolved in Hermes" in synced
+    assert "<<<<<<<" not in synced
+
+
 def test_merge_on_an_install_all_profile_rewrites_every_target(
     tmp_path, monkeypatch
 ):

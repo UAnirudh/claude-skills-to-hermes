@@ -12,6 +12,7 @@ from pathlib import Path
 from skill_bridge.agent_paths import detect_installed_agents, resolve_skill_path
 from skill_bridge.cache import expected_files
 from skill_bridge.config import BridgeConfig, SkillLocation, SyncProfile, load_config
+from skill_bridge.conflicts import conflict_files, describe_conflicts
 from skill_bridge.converter import convert_skill, sweep_stale_holders
 from skill_bridge.formats.base import load_exporters
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
@@ -552,6 +553,54 @@ def _merge_fallback_note(
     return note
 
 
+def _unresolved_markers(skill_dir: Path) -> list[tuple[str, int]]:
+    """Conflict markers in a copy a merge or an accept wrote, if any.
+
+    Only a copy skill-bridge wrote with ``local-changes`` can hold markers it
+    put there, and those are the copies a sync would otherwise fan out. Every
+    other copy is not read at all: scanning all of them on every sync would put
+    a tree read on the wide ``install --all`` path for a state only a merge
+    creates. `doctor` reads every copy, so a marker somebody pasted into a
+    hand-written skill is still reported there.
+    """
+    if not read_marker(skill_dir).get("local-changes"):
+        return []
+    return conflict_files(skill_dir)
+
+
+def _conflict_note(slug: str, found: list[tuple[str, int]]) -> str:
+    """What sync says about a copy it will not read because of its markers."""
+    return (
+        f"'{slug}' still has merge conflict markers in "
+        f"{describe_conflicts(found)} and was not synced; resolve them first"
+    )
+
+
+def _refused_copy(
+    skill_dir: Path,
+    found: list[tuple[str, int]],
+    profile: SyncProfile,
+) -> list[ConversionResult]:
+    """Report a copy sync refuses to read, without writing anything anywhere.
+
+    The result names the first target so the message reads like any other sync
+    line; the directory it names is never created, and the warning says why.
+    """
+    if not profile.targets:
+        return []
+    slug = slugify_name(skill_dir.name)
+    target = profile.targets[0]
+    return [
+        ConversionResult(
+            source=skill_dir,
+            target_format=target.format,
+            output_dir=target.path / slug,
+            skill_name=slug,
+            warnings=[_conflict_note(slug, found)],
+        )
+    ]
+
+
 def collect_source_entries(
     sources: list[SkillLocation],
     *,
@@ -574,6 +623,17 @@ def collect_source_entries(
     entries: list[_ChosenCopy] = []
     for slug in order:
         candidates = by_slug[slug]
+        # A copy a merge left with unresolved markers is not a source: reading
+        # it would copy those markers into every other harness. A clean copy of
+        # the same skill is read instead; when there is none, `sync_skill_from`
+        # reports the refusal rather than fanning the markers out.
+        clean = [
+            candidate
+            for candidate in candidates
+            if not _unresolved_markers(candidate[1])
+        ]
+        if clean:
+            candidates = clean
         why_not: str | None = None
         if merge and len(candidates) > 1:
             merged, why_not = _merge_candidates(slug, candidates, stage)
@@ -670,6 +730,14 @@ def sync_skill_from(
         # The guards collect_source_entries applies also hold for the one skill
         # a watcher event pointed at.
         return []
+    if provenance is None:
+        found = _unresolved_markers(skill_dir)
+        if found:
+            # A merged copy somebody has not finished. Converting it would copy
+            # the markers into every target, so nothing is written until it is
+            # resolved; the warning names the file to open. A staged merge is
+            # exempt: markers are what it is meant to carry.
+            return _refused_copy(skill_dir, found, profile)
     origin = _git_origin(location, skill_dir)
     results: list[ConversionResult] = []
     for target in profile.targets:

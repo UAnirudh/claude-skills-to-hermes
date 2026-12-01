@@ -11,6 +11,7 @@ from skill_bridge import agent_paths, watch
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.config import SkillLocation, SyncProfile, auto_import_config
 from skill_bridge.models import AgentFormat
+from skill_bridge.provenance import write_marker
 from skill_bridge.sync import sync_profile
 
 
@@ -239,6 +240,40 @@ def test_watch_with_merge_combines_copies_edited_in_two_harnesses(home):
         assert "edited in Claude Code" in synced
         assert "edited in Hermes" in synced
         assert "<<<<<<<" not in synced
+
+
+def test_watch_does_not_fan_out_a_copy_with_conflict_markers(home):
+    """An edit to a copy somebody is still resolving must not spread it."""
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    skill = write_skill(claude, "demo")
+    (skill / "SKILL.md").write_text(
+        (skill / "SKILL.md").read_text(encoding="utf-8")
+        + "\n<<<<<<< claude-code\nmine\n=======\ntheirs\n>>>>>>> hermes\n",
+        encoding="utf-8",
+    )
+    # What a merge leaves behind: the copy carries markers and says so, so the
+    # next sync would otherwise read it as the skill's current content.
+    write_marker(
+        skill,
+        source_format=AgentFormat.CLAUDE_CODE,
+        target_format=AgentFormat.CLAUDE_CODE,
+        local_changes=True,
+    )
+    profile = auto_import_config(AgentFormat.HERMES).get_profile(None)
+
+    seen = []
+    handler = watch.SkillWatchHandler(
+        profile,
+        debounce_seconds=0.0,
+        on_sync=lambda reason, results: seen.append(results),
+    )
+    handler.trigger("SKILL.md", changed_paths=[skill / "SKILL.md"])
+
+    assert handler.last_error is None
+    assert not (hermes / "demo").exists()
+    notes = [warning for result in seen[0] for warning in result.warnings]
+    assert any("conflict markers" in note for note in notes), notes
 
 
 def test_trigger_reports_errors_without_dying(home):

@@ -208,7 +208,10 @@ profile's targets like any other sync, so a copy that is not a target is never
 modified. A copy whose marker cannot name a source — a hand-written skill, or
 one from an older version — has no ancestor to merge against, and that skill
 falls back to `--newest`, saying which copy it kept and which edits were not
-combined.
+combined. A copy that still holds those markers is not a source for anything
+else: `sync` and `watch` skip it and name the file to resolve, so one
+unresolved conflict cannot spread to the other harnesses, and `doctor` reports
+it until it is resolved.
 
 `sync --all-profiles` runs every profile in the config in turn — the
 `auto-import` one `install` wrote plus any of your own — each under the
