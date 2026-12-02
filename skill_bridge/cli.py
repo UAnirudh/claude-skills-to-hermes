@@ -11,6 +11,7 @@ from pathlib import Path
 import click
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from skill_bridge.adopt import AdoptReport, run_adopt
@@ -94,6 +95,16 @@ def _parse_format(value: str) -> AgentFormat:
         raise click.BadParameter(str(exc)) from exc
 
 
+def _print_warning(message: str) -> None:
+    """Say one warning, keeping its own square brackets on screen.
+
+    A conversion warning starts with a ``[warning]`` or ``[error]`` level, and
+    Rich would read that as a markup tag and drop it; the text is escaped so the
+    level the warning came with shows.
+    """
+    console.print(f"  {WARN} {escape(message)}")
+
+
 def _print_results(
     results, *, show_path: bool = True, dry_run: bool = False
 ) -> None:
@@ -109,7 +120,7 @@ def _print_results(
             mark = "[cyan]would[/cyan]" if dry_run else OK
             console.print(f"{mark} {r.skill_name} {ARROW} {r.target_format.value}{loc}")
         for w in r.warnings:
-            console.print(f"  {WARN} {w}")
+            _print_warning(w)
 
 
 def _print_removals(
@@ -297,7 +308,7 @@ def _print_adopt(report: AdoptReport, *, dry_run: bool = False) -> None:
         if item.reason:
             console.print(f"          [dim]{item.reason}[/dim]")
         for w in item.warnings:
-            console.print(f"  {WARN} {w}")
+            _print_warning(w)
 
     counts = Counter(item.action for item in report.items)
     verb = "Would import" if dry_run else "Imported"
@@ -1444,7 +1455,7 @@ def convert_cmd(
                 f"{OK} {result.skill_name} {ARROW} {fmt.value} ({result.output_dir})"
             )
             for w in result.warnings:
-                console.print(f"  {WARN} {w}")
+                _print_warning(w)
 
     console.print(f"\n[bold]Converted {total} skill(s)[/bold] {ARROW} {base_out}")
 

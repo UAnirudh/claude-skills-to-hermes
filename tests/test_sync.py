@@ -804,6 +804,40 @@ def test_cli_sync_dry_run_reports_the_warnings_a_real_run_would_print(tmp_path):
     assert exporter in real.output
 
 
+def test_cli_sync_prints_the_level_of_each_warning(tmp_path):
+    """A warning keeps its own ``[warning]`` level instead of losing it to markup."""
+    demo = tmp_path / "source" / "demo"
+    demo.mkdir(parents=True)
+    (demo / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: short\n---\n\n# Demo\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "source": {"format": "claude-code", "path": str(demo.parent)},
+                        "targets": [
+                            {"format": "hermes", "path": str(tmp_path / "target")}
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(main, ["sync", "--config", str(config)])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "[warning] description: description is very short" in result.output
+    ), result.output
+
+
 def test_cli_sync_dry_run_says_which_edit_it_would_drop(tmp_path):
     """A dry run reports a choice between two edited copies, and writes none."""
     claude, hermes = tmp_path / "claude", tmp_path / "hermes"
