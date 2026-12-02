@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from skill_bridge import checks
 from skill_bridge.adopt import AdoptReport, run_adopt
 from skill_bridge.annotations import annotations as annotation_lines
 from skill_bridge.annotations import sarif as sarif_log
@@ -1329,10 +1330,27 @@ def inspect_cmd(source: Path) -> None:
 
 
 @main.command("validate")
-@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument(
+    "source",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    required=False,
+)
 @click.option("--harness", default=None, help="Also check what converting into this harness would lose")
 @click.option("--fail-on-lossy", is_flag=True, help="Exit 1 when the --harness check finds losses")
-def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None:
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output for CI")
+@click.option(
+    "--schema",
+    "show_schema",
+    is_flag=True,
+    help="Print the JSON Schema of the --json report and exit",
+)
+def validate_cmd(
+    source: Path | None,
+    harness: str | None,
+    fail_on_lossy: bool,
+    as_json: bool,
+    show_schema: bool,
+) -> None:
     """Validate a skill against the Agent Skills specification.
 
     A directory that holds several skills (an installed harness directory, or
@@ -1343,7 +1361,18 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
     With --harness, also report fields that harness cannot express natively
     (they are parked in metadata for a later hop, but this harness will not
     honor them). --fail-on-lossy turns those into a failure, e.g. for CI.
+
+    --json writes the same findings as a document instead of lines: each one
+    names the copy, the file and the line of the field it is about, so CI can
+    annotate the diff where it matters. --schema prints the JSON Schema of
+    that document and needs no skill to read; the document starts with
+    report-version, which is what that number refers to.
     """
+    if show_schema:
+        click.echo(json.dumps(checks.schema(), indent=2))
+        return
+    if source is None:
+        raise click.UsageError("Missing argument 'SOURCE'.")
     if fail_on_lossy and not harness:
         raise click.UsageError("--fail-on-lossy needs --harness")
 
@@ -1365,15 +1394,32 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
 
     invalid = 0
     lossy = 0
+    findings: list[dict[str, object]] = []
     for skill_dir in skill_dirs:
         bundle = load_skill(skill_dir)
         report = validate_skill(bundle)
         where = "" if one else f"{escape(skill_dir.name)}: "
         if report.ok and not report.warnings():
-            console.print(f"{OK} {where}Skill is valid")
+            if not as_json:
+                console.print(f"{OK} {where}Skill is valid")
         else:
             invalid += 0 if report.ok else 1
             for issue in report.issues:
+                path, line = checks.locate(skill_dir, issue.field)
+                findings.append(
+                    checks.finding(
+                        level=issue.level,
+                        rule=issue.field,
+                        skill=bundle.name,
+                        target=target.value if target else None,
+                        path=skill_dir,
+                        file=path,
+                        line=line,
+                        message=issue.message,
+                    )
+                )
+                if as_json:
+                    continue
                 color = "red" if issue.level == "error" else "yellow"
                 console.print(
                     f"[{color}]{escape(issue.level.upper())}[/] "
@@ -1384,18 +1430,50 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
         lost = lossy_fields(bundle.frontmatter, target)
         lossy += len(lost)
         for field in lost:
+            path, line = checks.locate(skill_dir, field)
+            findings.append(
+                checks.finding(
+                    level=checks.LOSSY,
+                    rule=field,
+                    skill=bundle.name,
+                    target=target.value,
+                    path=skill_dir,
+                    file=path,
+                    line=line,
+                    message=(
+                        f"{target.value} cannot express this natively; it is "
+                        "parked in metadata.skill-bridge.extra for a later hop"
+                    ),
+                )
+            )
+            if as_json:
+                continue
             console.print(
                 f"[yellow]LOSSY[/] {where}{escape(field)}: {target.value} "
                 "cannot express this natively; it is parked in "
                 "metadata.skill-bridge.extra for a later hop"
             )
-        if not lost and one:
+        if not lost and one and not as_json:
             console.print(f"{OK} Nothing lost converting to {target.value}")
 
-    if not one:
+    if not one and not as_json:
         console.print(
             f"\n[bold]{len(skill_dirs)} skill(s) checked, {invalid} "
             "invalid[/bold]"
+        )
+
+    if as_json:
+        click.echo(
+            json.dumps(
+                checks.document(
+                    command="validate",
+                    path=Path(source),
+                    checked=len(skill_dirs),
+                    failed=invalid,
+                    findings=findings,
+                ),
+                indent=2,
+            )
         )
 
     if invalid or (fail_on_lossy and lossy):
@@ -1403,10 +1481,27 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
 
 
 @main.command("lint")
-@click.argument("path", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument(
+    "path",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    required=False,
+)
 @click.option("--harness", default=None, help="Format the copy was written for (default: its marker)")
 @click.option("--matrix", "as_matrix", is_flag=True, help="Convert to every format and lint each result")
-def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output for CI")
+@click.option(
+    "--schema",
+    "show_schema",
+    is_flag=True,
+    help="Print the JSON Schema of the --json report and exit",
+)
+def lint_cmd(
+    path: Path | None,
+    harness: str | None,
+    as_matrix: bool,
+    as_json: bool,
+    show_schema: bool,
+) -> None:
     """Check a converted copy against the harness it was written for.
 
     `validate` asks whether a skill is valid Agent Skills; this asks whether
@@ -1423,7 +1518,21 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
     command; --matrix still takes one skill directory, since it converts that
     skill into all 17 formats and lints each result, which is how the exporter
     matrix is checked end to end.
+
+    --json writes the same findings as a document instead of lines: each one
+    names the copy, the file and the line the issue is about, so CI can
+    annotate the diff where it matters. --schema prints the JSON Schema of
+    that document and needs no copy to read; the document starts with
+    report-version, which is what that number refers to.
     """
+    if show_schema:
+        click.echo(json.dumps(checks.schema(), indent=2))
+        return
+    if path is None:
+        raise click.UsageError("Missing argument 'PATH'.")
+    if as_json and as_matrix:
+        raise click.UsageError("--json reports a tree; drop --matrix")
+
     skill_dirs = find_skills(path)
     if not skill_dirs:
         console.print(
@@ -1463,39 +1572,87 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
         return
 
     failed = 0
+    findings: list[dict[str, object]] = []
     for skill_dir in skill_dirs:
         label = escape(skill_dir.name)
         target = _lint_target(skill_dir, harness)
         if target is None:
-            if one:
-                console.print(
-                    "[red]No provenance marker here: pass --harness with "
-                    "the format this copy is for.[/red]"
+            path_one, line = checks.locate(skill_dir, "marker")
+            findings.append(
+                checks.finding(
+                    level=checks.ERROR,
+                    rule="marker",
+                    skill=skill_dir.name,
+                    target=None,
+                    path=skill_dir,
+                    file=path_one,
+                    line=line,
+                    message=(
+                        "no provenance marker; pass --harness with the format "
+                        "this copy is for"
+                    ),
                 )
-            else:
-                console.print(
-                    f"[red]{label}: no provenance marker; pass --harness "
-                    "with the format this copy is for.[/red]"
-                )
+            )
+            if not as_json:
+                if one:
+                    console.print(
+                        "[red]No provenance marker here: pass --harness with "
+                        "the format this copy is for.[/red]"
+                    )
+                else:
+                    console.print(
+                        f"[red]{label}: no provenance marker; pass --harness "
+                        "with the format this copy is for.[/red]"
+                    )
             failed += 1
             continue
         report = lint_skill(skill_dir, target)
         where = "" if one else f"{label}: "
         for issue in report.issues:
+            path_one, line = checks.locate(skill_dir, issue.rule)
+            findings.append(
+                checks.finding(
+                    level=issue.level,
+                    rule=issue.rule,
+                    skill=skill_dir.name,
+                    target=target.value,
+                    path=skill_dir,
+                    file=path_one,
+                    line=line,
+                    message=issue.message,
+                )
+            )
+            if as_json:
+                continue
             color = "red" if issue.level == "error" else "yellow"
             console.print(
                 f"[{color}]{escape(issue.level.upper())}[/] "
                 f"{where}{escape(issue.rule)}: {escape(issue.message)}"
             )
         if report.ok:
-            console.print(f"{OK} {label} is what {target.value} expects")
+            if not as_json:
+                console.print(f"{OK} {label} is what {target.value} expects")
         else:
             failed += 1
 
-    if not one:
+    if not one and not as_json:
         console.print(
             f"\n[bold]{len(skill_dirs)} copy(ies) checked, {failed} failed"
             "[/bold]"
+        )
+
+    if as_json:
+        click.echo(
+            json.dumps(
+                checks.document(
+                    command="lint",
+                    path=Path(path),
+                    checked=len(skill_dirs),
+                    failed=failed,
+                    findings=findings,
+                ),
+                indent=2,
+            )
         )
 
     if failed:

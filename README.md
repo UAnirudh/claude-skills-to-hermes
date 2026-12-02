@@ -511,8 +511,8 @@ skill-bridge adopt --to <fmt> [--from <fmt>] [--scope ...] [--dry-run] [--force]
 skill-bridge detect [--scope global|project|both]   # every harness + whether it is installed here
 skill-bridge list-formats
 skill-bridge inspect <skill-dir>
-skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]]
-skill-bridge lint <path> [--harness <fmt>] [--matrix]
+skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--schema]]
+skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
@@ -578,6 +578,13 @@ skill into all 17 formats and lints each result, which is how the exporters are 
 A path that holds several copies is linted copy by copy, each against its own
 marker and named on every line, so a whole converted folder is one command;
 `--matrix` still takes one skill directory.
+
+Both commands take `--json`: the same findings as a document whose every entry
+names the copy, the file and the line of the field it is about, so a CI job can
+annotate the diff where the problem is (`counts` totals them by level).
+`--schema` prints the JSON Schema of that document and needs no skill to read;
+the document starts with `report-version`, and the schema is what that number
+refers to. Within a version the shape only grows optional fields.
 
 Source detection is just as broad: skills are attributed to a harness by any of
 its install layouts, including the user-level ones (`~/.config/devin/skills`,
