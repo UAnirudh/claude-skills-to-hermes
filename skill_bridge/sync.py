@@ -811,7 +811,13 @@ def _write_targets(
 def _planned_results(
     profile: SyncProfile, entry: _ChosenCopy
 ) -> list[ConversionResult]:
-    """The writes `sync_skill_from` would make for one copy, without making them."""
+    """The writes `sync_skill_from` would make for one copy, without making them.
+
+    Each target is converted into a directory that is thrown away, exactly as a
+    real sync would convert it, so the warnings it reports — validation and the
+    exporter's own — are the ones that run would print rather than a guess. The
+    results name the paths a real run would write, so the report reads like it.
+    """
     if pending_fetch(entry.skill_dir) is not None or source_disappeared(
         entry.skill_dir
     ):
@@ -821,17 +827,34 @@ def _planned_results(
         if found:
             return _refused_copy(entry.skill_dir, found, profile)
     slug = slugify_name(entry.skill_dir.name)
-    return [
-        ConversionResult(
-            source=entry.skill_dir,
-            target_format=target.format,
-            output_dir=target.path / slug,
-            skill_name=slug,
-        )
+    origin = _git_origin(entry.location, entry.skill_dir)
+    scratch = Path(tempfile.mkdtemp(prefix="skill-bridge-dry-run-"))
+    try:
+        results: list[ConversionResult] = []
         for target in _write_targets(
             profile, entry.location, entry.skill_dir, provenance=entry.provenance
-        )
-    ]
+        ):
+            converted = convert_skill(
+                entry.skill_dir,
+                target.format,
+                scratch / target.format.value,
+                validate=profile.validate,
+                source_git=origin,
+                provenance=entry.provenance,
+                local_changes=entry.provenance is not None,
+            )
+            results.append(
+                ConversionResult(
+                    source=entry.skill_dir,
+                    target_format=target.format,
+                    output_dir=target.path / slug,
+                    skill_name=slug,
+                    warnings=converted.warnings,
+                )
+            )
+        return results
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def sync_skill_from(
@@ -936,7 +959,8 @@ def sync_profile(
     ``dry_run`` plans the same writes and reports them without writing to any
     target. The merges it would combine are still worked out, in the temporary
     directory a merge uses, so its notes read the same and the copies are only
-    read.
+    read; each write is converted into a directory thrown away afterwards, so
+    its warnings read the same too.
     """
     if merge and pick is not None:
         raise ValueError("Use pick or merge, not both")

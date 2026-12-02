@@ -232,11 +232,11 @@ exit code 1 says at least one did.
 skill and the old copy stays in every harness. `sync --prune` removes those
 copies using the `.skill-bridge.json` marker to prove where each one came
 from. `sync --dry-run` reports the whole run instead of making it: each write
-it prints as `would`, with the notes it would print anyway (the merge it would
-combine, the copy a choice would keep, the copy it refuses to read), merges
-being worked out in a temporary directory, and prune's removals. Nothing is
-written to any harness directory; run the same command without `--dry-run` to
-write it.
+it prints as `would`, with the notes and warnings it would print anyway (the
+merge it would combine, the copy a choice would keep, the copy it refuses to
+read), merges and each write being worked out in a throwaway directory, and
+prune's removals. Nothing is written to any harness directory; run the same
+command without `--dry-run` to write it.
 `skill-bridge uninstall --harness <id>` does the same for every copy Skill
 Bridge created in that harness (`--stale-only` limits it to copies whose
 source is gone, `--dry-run` previews either). A skill the harness authored

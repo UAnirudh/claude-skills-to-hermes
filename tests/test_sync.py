@@ -750,6 +750,7 @@ def test_cli_sync_dry_run_reports_the_writes_without_writing(tmp_path):
     assert result.exit_code == 0, result.output
     assert "Dry run: nothing is written" in result.output
     assert "would demo -> hermes" in result.output
+    assert "description is very short" in result.output
     assert "Would write 1 conversion(s)" in result.output
     assert not (target / "demo").exists()
 
@@ -758,6 +759,49 @@ def test_cli_sync_dry_run_reports_the_writes_without_writing(tmp_path):
     real = CliRunner().invoke(main, ["sync", "--config", str(config)])
     assert real.exit_code == 0, real.output
     assert (target / "demo" / "SKILL.md").is_file()
+
+
+def test_cli_sync_dry_run_reports_the_warnings_a_real_run_would_print(tmp_path):
+    """A dry run converts into a throwaway directory, so warnings are real."""
+    demo = tmp_path / "source" / "demo"
+    demo.mkdir(parents=True)
+    (demo / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: short\n---\n\n# Demo\n",
+        encoding="utf-8",
+    )
+    target = tmp_path / "target"
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "source": {"format": "claude-code", "path": str(demo.parent)},
+                        "targets": [{"format": "hermes", "path": str(target)}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    validation = "description is very short"
+    exporter = "Added '## When to Use' section (Hermes recommendation)"
+
+    dry = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--dry-run"]
+    )
+
+    assert dry.exit_code == 0, dry.output
+    assert validation in dry.output
+    assert exporter in dry.output
+    assert not (target / "demo").exists()
+
+    real = CliRunner().invoke(main, ["sync", "--config", str(config)])
+
+    assert real.exit_code == 0, real.output
+    assert validation in real.output
+    assert exporter in real.output
 
 
 def test_cli_sync_dry_run_says_which_edit_it_would_drop(tmp_path):
