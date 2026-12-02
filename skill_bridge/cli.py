@@ -360,10 +360,10 @@ def list_formats_cmd() -> None:
         global_path = exporter.global_skill_subdir or exporter.default_output_subdir
         table.add_row(
             fmt.value,
-            exporter.display_name,
-            exporter.default_output_subdir,
+            escape(exporter.display_name),
+            escape(exporter.default_output_subdir),
             escape(str(global_skill_root(fmt))),
-            exporter.description,
+            escape(exporter.description),
         )
     console.print(table)
 
@@ -412,7 +412,7 @@ def detect_cmd(scope: str) -> None:
             status = "[dim]not found[/dim]"
         table.add_row(
             fmt.value,
-            exporter.display_name,
+            escape(exporter.display_name),
             escape(str(path)),
             status,
             count,
@@ -432,7 +432,7 @@ def detect_cmd(scope: str) -> None:
         if others:
             console.print(
                 f"  Import other harnesses into {target}: "
-                f"[cyan]skill-bridge adopt --to {target}[/cyan]"
+                f"[cyan]skill-bridge adopt --to {escape(target)}[/cyan]"
             )
             break
 
@@ -1318,8 +1318,10 @@ def inspect_cmd(source: Path) -> None:
     console.print(
         f"[bold]Detected source:[/bold] {escape(str(bundle.source_format))}"
     )
-    dirs = ", ".join(escape(name) for name in bundle.supporting_dirs())
-    console.print(f"[bold]Supporting dirs:[/bold] {dirs or '(none)'}")
+    dirs = ", ".join(escape(name) for name in bundle.supporting_dirs()) or (
+        "(none)"
+    )
+    console.print(f"[bold]Supporting dirs:[/bold] {dirs}")
     console.print(f"[bold]Body lines:[/bold] {len(bundle.body.splitlines())}")
     console.print(f"[bold]Converted by skill-bridge:[/bold] {is_bridge_generated(source)}")
     keys = ", ".join(escape(str(key)) for key in bundle.frontmatter)
@@ -1333,6 +1335,11 @@ def inspect_cmd(source: Path) -> None:
 def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None:
     """Validate a skill against the Agent Skills specification.
 
+    A directory that holds several skills (an installed harness directory, or
+    the converted-skills folder `convert` writes) is validated skill by skill:
+    each line names the copy it is about, and the run fails when any of them
+    is invalid, so CI can gate a whole import in one command.
+
     With --harness, also report fields that harness cannot express natively
     (they are parked in metadata for a later hop, but this harness will not
     honor them). --fail-on-lossy turns those into a failure, e.g. for CI.
@@ -1340,36 +1347,58 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
     if fail_on_lossy and not harness:
         raise click.UsageError("--fail-on-lossy needs --harness")
 
-    bundle = load_skill(source)
-    report = validate_skill(bundle)
-    if report.ok and not report.warnings():
-        console.print(f"{OK} Skill is valid")
-    else:
-        for issue in report.issues:
-            color = "red" if issue.level == "error" else "yellow"
-            console.print(
-                f"[{color}]{issue.level.upper()}[/] "
-                f"{escape(issue.field)}: {escape(issue.message)}"
-            )
+    skill_dirs = find_skills(source)
+    if not skill_dirs:
+        console.print(
+            f"[red]No SKILL.md files found under {escape(str(source))}[/red]"
+        )
+        raise SystemExit(1)
+    # A path that is itself a skill keeps the one-line report it always had;
+    # walking a tree names each copy, because a bare "ERROR description: ..."
+    # among forty checks would not say which copy needs the fix.
+    one = len(skill_dirs) == 1 and skill_dirs[0] == Path(source).resolve()
 
+    target = None
     if harness:
         load_exporters()
         target = _parse_format(harness)
+
+    invalid = 0
+    lossy = 0
+    for skill_dir in skill_dirs:
+        bundle = load_skill(skill_dir)
+        report = validate_skill(bundle)
+        where = "" if one else f"{escape(skill_dir.name)}: "
+        if report.ok and not report.warnings():
+            console.print(f"{OK} {where}Skill is valid")
+        else:
+            invalid += 0 if report.ok else 1
+            for issue in report.issues:
+                color = "red" if issue.level == "error" else "yellow"
+                console.print(
+                    f"[{color}]{escape(issue.level.upper())}[/] "
+                    f"{where}{escape(issue.field)}: {escape(issue.message)}"
+                )
+        if target is None:
+            continue
         lost = lossy_fields(bundle.frontmatter, target)
+        lossy += len(lost)
         for field in lost:
             console.print(
-                f"[yellow]LOSSY[/] {escape(field)}: {target.value} cannot "
-                "express this "
-                "natively; it is parked in metadata.skill-bridge.extra for a "
-                "later hop"
+                f"[yellow]LOSSY[/] {where}{escape(field)}: {target.value} "
+                "cannot express this natively; it is parked in "
+                "metadata.skill-bridge.extra for a later hop"
             )
-        if lost:
-            if fail_on_lossy:
-                raise SystemExit(1)
-        else:
+        if not lost and one:
             console.print(f"{OK} Nothing lost converting to {target.value}")
 
-    if not report.ok:
+    if not one:
+        console.print(
+            f"\n[bold]{len(skill_dirs)} skill(s) checked, {invalid} "
+            "invalid[/bold]"
+        )
+
+    if invalid or (fail_on_lossy and lossy):
         raise SystemExit(1)
 
 
@@ -1420,7 +1449,7 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
     for issue in report.issues:
         color = "red" if issue.level == "error" else "yellow"
         console.print(
-            f"[{color}]{issue.level.upper()}[/] {escape(issue.rule)}: "
+            f"[{color}]{escape(issue.level.upper())}[/] {escape(issue.rule)}: "
             f"{escape(issue.message)}"
         )
     if report.ok:
@@ -1777,7 +1806,9 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
     locs = prof.sources or ([prof.source] if prof.source else [])
     git_locs = [loc for loc in locs if loc.git is not None]
     if not git_locs:
-        console.print(f"[dim]Profile '{prof.name}' has no git sources.[/dim]")
+        console.print(
+            f"[dim]Profile '{escape(prof.name)}' has no git sources.[/dim]"
+        )
         return
 
     for loc in git_locs:

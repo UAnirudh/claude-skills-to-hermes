@@ -511,7 +511,7 @@ skill-bridge adopt --to <fmt> [--from <fmt>] [--scope ...] [--dry-run] [--force]
 skill-bridge detect [--scope global|project|both]   # every harness + whether it is installed here
 skill-bridge list-formats
 skill-bridge inspect <skill-dir>
-skill-bridge validate <skill-dir> [--harness <fmt> [--fail-on-lossy]]
+skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]]
 skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
@@ -559,10 +559,12 @@ claude.ai uploads reject unknown frontmatter keys rather than ignoring them.
 
 Invocation intent is carried in `metadata.skill-bridge.manual-invocation` too,
 so `Devin (triggers: [model]) → Codex → Claude Code` still comes back as
-`user-invocable: false` instead of quietly becoming user-invocable again. Run
-`skill-bridge validate <skill-dir> --harness <fmt>` to see which fields that
+`user-invocable: false` instead of quietly becoming user-invocable again. Run `skill-bridge validate <path> --harness <fmt>` to see which fields that
 harness cannot express natively, and add `--fail-on-lossy` to make it a CI
-error.
+error. A path that holds several skills — an installed harness directory, or the
+`converted-skills` folder `convert` wrote — is validated skill by skill, naming
+each one, and the run fails when any of them is invalid, so a whole import is
+one command in CI.
 
 `skill-bridge lint <skill-dir>` checks the other direction: not whether a skill
 is valid Agent Skills, but whether the copy is what one harness reads. The
