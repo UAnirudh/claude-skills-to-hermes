@@ -16,6 +16,7 @@ import yaml
 from click.testing import CliRunner
 
 from skill_bridge import cache
+from skill_bridge import cli
 from skill_bridge.cli import main
 from skill_bridge.config import SkillLocation
 from skill_bridge.doctor import (
@@ -436,6 +437,32 @@ def test_doctor_names_a_copy_still_holding_merge_conflict_markers(tmp_path):
     assert payload["counts"]["conflicted"] == 1
     assert payload["findings"][0]["kind"] == CONFLICTED
     assert payload["findings"][0]["files"][0]["name"] == "SKILL.md"
+
+
+def test_doctor_keeps_brackets_in_a_conflicting_file_name(tmp_path, monkeypatch):
+    """A finding quotes the file holding the markers, its name intact."""
+    # Wide enough that a long file name is not folded mid-token by the reporter.
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    notes = target / "demo" / "notes [draft].md"
+    notes.write_text(
+        "Two versions of one paragraph.\n\n"
+        "<<<<<<< claude-code\nFirst paragraph.\n=======\n"
+        "First paragraph, as Hermes has it.\n>>>>>>> hermes\n",
+        encoding="utf-8",
+    )
+    # What a merge does: it writes the markers and fingerprints the copy with
+    # them, so the drift checks read it as clean.
+    bless_marker(target / "demo", source=source / "demo")
+
+    result = CliRunner().invoke(main, ["doctor", "--config", str(config)])
+
+    assert result.exit_code == 0, result.output
+    assert "Unresolved merge conflicts" in result.output
+    assert "notes [draft].md (line" in result.output
 
 
 def test_a_skill_that_only_documents_conflict_markers_is_not_flagged(tmp_path):

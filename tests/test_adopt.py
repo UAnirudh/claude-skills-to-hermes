@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from skill_bridge import agent_paths
+from skill_bridge import cli
 from skill_bridge.adopt import plan_adopt, run_adopt, source_roots
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main
@@ -88,6 +89,25 @@ def test_duplicate_names_are_imported_once(home):
 
     assert report.count("import") == 1
     assert report.count("skip") == 1
+
+
+def test_cli_adopt_keeps_brackets_in_a_source_path(tmp_path, monkeypatch):
+    """A skip reason quotes the harness path it already imported from."""
+    home = tmp_path / "home [old]"
+    home.mkdir()
+    monkeypatch.setattr(agent_paths, "user_home", lambda: home)
+    # Wide enough that a long path is not folded mid-token by the reporter.
+    monkeypatch.setattr(cli.console, "width", 400)
+    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "demo")
+    write_skill(global_skill_root(AgentFormat.CURSOR), "demo")
+
+    result = CliRunner().invoke(main, ["adopt", "--to", "hermes"])
+
+    assert result.exit_code == 0, result.output
+    reason = next(
+        line for line in result.output.splitlines() if "already importing" in line
+    )
+    assert "home [old]" in reason, result.output
 
 
 def test_native_skill_is_protected_unless_forced(home):

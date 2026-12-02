@@ -112,13 +112,17 @@ def _print_results(
         if r.skipped:
             # A refused copy wrote nothing, so there is no path worth naming.
             console.print(
-                f"[dim]-[/dim] {r.skill_name} {ARROW} {r.target_format.value} "
+                f"[dim]-[/dim] {escape(r.skill_name)} "
+                f"{ARROW} {r.target_format.value} "
                 "[dim](skipped)[/dim]"
             )
         else:
-            loc = f" ({r.output_dir})" if show_path else ""
+            loc = f" ({escape(str(r.output_dir))})" if show_path else ""
             mark = "[cyan]would[/cyan]" if dry_run else OK
-            console.print(f"{mark} {r.skill_name} {ARROW} {r.target_format.value}{loc}")
+            console.print(
+                f"{mark} {escape(r.skill_name)} {ARROW} "
+                f"{r.target_format.value}{loc}"
+            )
         for w in r.warnings:
             _print_warning(w)
 
@@ -135,8 +139,8 @@ def _print_removals(
     verb = dry_run_action if dry_run else action
     for item in plan.items:
         console.print(
-            f"[red]{verb:<13}[/] {item.skill_name} ({item.target_format.value}) "
-            f"[dim]{item.reason}[/dim]"
+            f"[red]{verb:<13}[/] {escape(item.skill_name)} "
+            f"({item.target_format.value}) [dim]{escape(item.reason)}[/dim]"
         )
     if plan.kept_native and action == "remove":
         console.print(
@@ -202,8 +206,9 @@ def _print_doctor(report: DoctorReport) -> None:
         console.print(f"\n[bold]{title}[/bold] [dim]({hint})[/dim]")
         for finding in findings:
             console.print(
-                f"  [{colour}]{finding.skill_name}[/{colour}] "
-                f"({finding.target_format.value}) [dim]{finding.detail}[/dim]"
+                f"  [{colour}]{escape(finding.skill_name)}[/{colour}] "
+                f"({finding.target_format.value}) "
+                f"[dim]{escape(finding.detail)}[/dim]"
             )
     unfetched = len(report.of_kind(UNFETCHED))
     stale = len(report.of_kind(STALE))
@@ -302,11 +307,11 @@ def _print_adopt(report: AdoptReport, *, dry_run: bool = False) -> None:
     for item in report.items:
         style = ACTION_STYLES.get(item.action, "white")
         console.print(
-            f"[{style}]{item.action:<9}[/] {item.skill_name} "
+            f"[{style}]{item.action:<9}[/] {escape(item.skill_name)} "
             f"({item.source_format.value}) {ARROW} {report.target_format.value}"
         )
         if item.reason:
-            console.print(f"          [dim]{item.reason}[/dim]")
+            console.print(f"          [dim]{escape(item.reason)}[/dim]")
         for w in item.warnings:
             _print_warning(w)
 
@@ -315,7 +320,7 @@ def _print_adopt(report: AdoptReport, *, dry_run: bool = False) -> None:
     console.print(
         f"\n[bold]{verb}[/bold] {len(report.selected())} skill(s) into "
         f"[cyan]{report.target_format.value}[/cyan] "
-        f"({report.target_root})\n"
+        f"({escape(str(report.target_root))})\n"
         f"  import={counts['import']} update={counts['update']} "
         f"overwrite={counts['overwrite']} skip={counts['skip']} error={counts['error']}"
     )
@@ -357,7 +362,7 @@ def list_formats_cmd() -> None:
             fmt.value,
             exporter.display_name,
             exporter.default_output_subdir,
-            str(global_skill_root(fmt)),
+            escape(str(global_skill_root(fmt))),
             exporter.description,
         )
     console.print(table)
@@ -408,7 +413,7 @@ def detect_cmd(scope: str) -> None:
         table.add_row(
             fmt.value,
             exporter.display_name,
-            str(path),
+            escape(str(path)),
             status,
             count,
         )
@@ -452,7 +457,10 @@ def init_cmd(
     """Create skill-bridge.yaml for one-command sync and watch."""
     out_path = output or Path.cwd() / DEFAULT_CONFIG_NAME
     if out_path.exists() and not force:
-        console.print(f"[red]Config exists: {out_path}[/red]  Use --force to overwrite")
+        console.print(
+            f"[red]Config exists: {escape(str(out_path))}[/red]  "
+            "Use --force to overwrite"
+        )
         raise SystemExit(1)
 
     src = _parse_format(source_format)
@@ -460,11 +468,14 @@ def init_cmd(
     config = init_config_interactive(source_format=src, target_formats=tgts)
     saved = save_config(config, out_path)
 
-    console.print(f"{OK} Wrote {saved}")
+    console.print(f"{OK} Wrote {escape(str(saved))}")
     console.print("\n[bold]Profile 'default':[/bold]")
-    console.print(f"  source: {config.profiles['default'].source.format.value} -> {config.profiles['default'].source.path}")
+    source = config.profiles["default"].source
+    console.print(
+        f"  source: {source.format.value} -> {escape(str(source.path))}"
+    )
     for t in config.profiles["default"].targets:
-        console.print(f"  target: {t.format.value} -> {t.path}")
+        console.print(f"  target: {t.format.value} -> {escape(str(t.path))}")
     console.print("\nNext steps:")
     console.print("  skill-bridge sync          # one-shot sync")
     console.print("  skill-bridge watch         # live sync on file changes")
@@ -486,7 +497,9 @@ def _prompt_for_harness(detected: dict[AgentFormat, Path]) -> list[AgentFormat]:
 
     console.print("[bold]Several harnesses are installed here.[/bold]")
     for index, fmt in enumerate(ordered, 1):
-        console.print(f"  {index}. {fmt.value:<12} {detected[fmt]}")
+        console.print(
+            f"  {index}. {fmt.value:<12} {escape(str(detected[fmt]))}"
+        )
     console.print(f"  {all_choice}. all of them")
 
     while True:
@@ -580,7 +593,7 @@ def _resolve_install_targets(
 
     listing = (
         "\n".join(
-            f"  {fmt.value:<12} {path}"
+            f"  {fmt.value:<12} {escape(str(path))}"
             for fmt, path in sorted(detected.items(), key=lambda kv: kv[0].value)
         )
         or "  (none found)"
@@ -651,7 +664,9 @@ def install_cmd(
 
     if len(roots) == 1:
         console.print(f"[bold]Harness:[/bold] {roots[0][0].value}")
-        console.print(f"[bold]Skills go to:[/bold] {roots[0][1]}")
+        console.print(
+            f"[bold]Skills go to:[/bold] {escape(str(roots[0][1]))}"
+        )
     else:
         console.print(
             f"[bold]Harnesses:[/bold] {', '.join(fmt.value for fmt in targets)}"
@@ -663,13 +678,14 @@ def install_cmd(
     cfg_out = config_path or Path.cwd() / DEFAULT_CONFIG_NAME
     existing = _existing_auto_import(cfg_out)
     if dry_run:
-        console.print(f"[dim]Dry run: would write {cfg_out}[/dim]")
+        console.print(f"[dim]Dry run: would write {escape(str(cfg_out))}[/dim]")
     elif cfg_out.exists() and not force and existing is None:
         # Never rewrite a config we do not understand, but say what it means.
         destinations = " and ".join(str(root) for _, root, _ in roots)
         console.print(
-            f"{WARN} Keeping {cfg_out}: it has no readable 'auto-import' profile, "
-            f"so sync and watch will not follow {destinations}."
+            f"{WARN} Keeping {escape(str(cfg_out))}: it has no readable "
+            "'auto-import' profile, so sync and watch will not follow "
+            f"{escape(destinations)}."
         )
         console.print("[dim]Re-run with --force to replace the config.[/dim]")
     elif existing is not None and not force:
@@ -682,7 +698,9 @@ def install_cmd(
             replace_targets=not all_harnesses,
         )
         saved = save_config(cfg, cfg_out)
-        console.print(f"{OK} Updated {saved} (profile 'auto-import')")
+        console.print(
+            f"{OK} Updated {escape(str(saved))} (profile 'auto-import')"
+        )
     else:
         cfg = auto_import_config(
             targets,
@@ -691,7 +709,7 @@ def install_cmd(
             target_path=to_path,
         )
         saved = save_config(cfg, cfg_out)
-        console.print(f"{OK} Wrote {saved} (profile 'auto-import')")
+        console.print(f"{OK} Wrote {escape(str(saved))} (profile 'auto-import')")
 
     if no_sync:
         console.print("\nNext: skill-bridge sync")
@@ -700,7 +718,9 @@ def install_cmd(
     for target, target_root, write_scope in roots:
         if len(roots) > 1:
             console.print(f"\n[bold]Harness:[/bold] {target.value}")
-            console.print(f"[bold]Skills go to:[/bold] {target_root}")
+            console.print(
+                f"[bold]Skills go to:[/bold] {escape(str(target_root))}"
+            )
         report = run_adopt(
             target,
             from_formats=sources or None,
@@ -798,7 +818,7 @@ def uninstall_cmd(
     missing = [loc for loc in locations if not loc.path.is_dir()]
     for loc in locations:
         state = "" if loc.path.is_dir() else " [dim](not found)[/dim]"
-        console.print(f"[bold]Skills in:[/bold] {loc.path}{state}")
+        console.print(f"[bold]Skills in:[/bold] {escape(str(loc.path))}{state}")
     if len(missing) == len(locations):
         return
 
@@ -826,11 +846,13 @@ def uninstall_cmd(
         )
         for path in forgotten.deleted:
             console.print(
-                f"[dim]Deleted {path}: no profile targets it any more.[/dim]"
+                f"[dim]Deleted {escape(str(path))}: no profile targets "
+                "it any more.[/dim]"
             )
         for path in forgotten.updated:
             console.print(
-                f"[dim]Dropped the uninstalled target from {path}.[/dim]"
+                f"[dim]Dropped the uninstalled target from "
+                f"{escape(str(path))}.[/dim]"
             )
 
 
@@ -879,12 +901,15 @@ def _doctor_all_profiles(
         by_name = {profile.name: profile for profile in profiles}
         for name, report in before.items():
             console.print(
-                f"\n[bold]Profile:[/bold] {name}  "
-                f"[bold]sources:[/bold] {_source_label(by_name[name])}"
+                f"\n[bold]Profile:[/bold] {escape(name)}  "
+                f"[bold]sources:[/bold] "
+                f"{escape(_source_label(by_name[name]))}"
             )
             _print_doctor(report)
             if report.reused_from:
-                shared = ", ".join(sorted(report.reused_from))
+                shared = ", ".join(
+                    sorted(escape(other) for other in report.reused_from)
+                )
                 console.print(
                     f"[dim]Copies shared with {shared} were already checked "
                     "there.[/dim]"
@@ -990,10 +1015,10 @@ def doctor_cmd(
             prof = config.get_profile(profile)
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{message}[/red]")
+        console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     if prof is None:
@@ -1009,8 +1034,8 @@ def doctor_cmd(
 
     if not as_json:
         console.print(
-            f"[bold]Profile:[/bold] {prof.name}  "
-            f"[bold]sources:[/bold] {_source_label(prof)}"
+            f"[bold]Profile:[/bold] {escape(prof.name)}  "
+            f"[bold]sources:[/bold] {escape(_source_label(prof))}"
         )
 
     report = diagnose(prof.targets)
@@ -1080,10 +1105,10 @@ def accept_cmd(
         prof = config.get_profile(profile)
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{message}[/red]")
+        console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     report = diagnose(prof.targets)
@@ -1100,8 +1125,9 @@ def accept_cmd(
 
     for finding in result.accepted:
         console.print(
-            f"{OK} accepted {finding.skill_name} "
-            f"({finding.target_format.value}): {finding.skill_dir}"
+            f"{OK} accepted {escape(finding.skill_name)} "
+            f"({finding.target_format.value}): "
+            f"{escape(str(finding.skill_dir))}"
         )
     console.print(f"\n[bold]Accepted {len(result.accepted)} copy(ies)[/bold]")
 
@@ -1167,10 +1193,10 @@ def annotate_cmd(
             prof = config.get_profile(profile)
         except KeyError as exc:
             message = str(exc.args[0]) if exc.args else str(exc)
-            console.print(f"[red]{message}[/red]")
+            console.print(f"[red]{escape(message)}[/red]")
             raise SystemExit(1) from exc
         except FileNotFoundError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{escape(str(exc))}[/red]")
             raise SystemExit(1) from exc
         document = report_to_dict(diagnose(prof.targets), profile=prof.name)
 
@@ -1211,21 +1237,22 @@ def diff_cmd(
         prof = config.get_profile(profile)
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{message}[/red]")
+        console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     report = diff_profile(prof.targets, skill_name=skill_name)
     for problem in report.problems:
-        console.print(f"{WARN} {problem}")
+        console.print(f"{WARN} {escape(problem)}")
     if not report.diffs:
         if skill_name is not None and report.checked == 0:
             # "nothing to change" would read as a clean result for a name that
             # simply is not there, which is the one thing this must not do.
             console.print(
-                f"{WARN} no generated copy named '{skill_name}' in this profile."
+                f"{WARN} no generated copy named '{escape(skill_name)}' in "
+                "this profile."
             )
             raise SystemExit(1)
         console.print(
@@ -1284,13 +1311,19 @@ def adopt_cmd(
 def inspect_cmd(source: Path) -> None:
     """Show parsed metadata for a skill directory."""
     bundle = load_skill(source)
-    console.print(f"[bold]Name:[/bold] {bundle.name}")
-    console.print(f"[bold]Description:[/bold] {bundle.description[:200]}...")
-    console.print(f"[bold]Detected source:[/bold] {bundle.source_format}")
-    console.print(f"[bold]Supporting dirs:[/bold] {', '.join(bundle.supporting_dirs()) or '(none)'}")
+    console.print(f"[bold]Name:[/bold] {escape(bundle.name)}")
+    console.print(
+        f"[bold]Description:[/bold] {escape(bundle.description[:200])}..."
+    )
+    console.print(
+        f"[bold]Detected source:[/bold] {escape(str(bundle.source_format))}"
+    )
+    dirs = ", ".join(escape(name) for name in bundle.supporting_dirs())
+    console.print(f"[bold]Supporting dirs:[/bold] {dirs or '(none)'}")
     console.print(f"[bold]Body lines:[/bold] {len(bundle.body.splitlines())}")
     console.print(f"[bold]Converted by skill-bridge:[/bold] {is_bridge_generated(source)}")
-    console.print("\n[bold]Frontmatter keys:[/bold]", ", ".join(bundle.frontmatter.keys()))
+    keys = ", ".join(escape(str(key)) for key in bundle.frontmatter)
+    console.print("\n[bold]Frontmatter keys:[/bold]", keys)
 
 
 @main.command("validate")
@@ -1314,7 +1347,10 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
     else:
         for issue in report.issues:
             color = "red" if issue.level == "error" else "yellow"
-            console.print(f"[{color}]{issue.level.upper()}[/] {issue.field}: {issue.message}")
+            console.print(
+                f"[{color}]{issue.level.upper()}[/] "
+                f"{escape(issue.field)}: {escape(issue.message)}"
+            )
 
     if harness:
         load_exporters()
@@ -1322,7 +1358,8 @@ def validate_cmd(source: Path, harness: str | None, fail_on_lossy: bool) -> None
         lost = lossy_fields(bundle.frontmatter, target)
         for field in lost:
             console.print(
-                f"[yellow]LOSSY[/] {field}: {target.value} cannot express this "
+                f"[yellow]LOSSY[/] {escape(field)}: {target.value} cannot "
+                "express this "
                 "natively; it is parked in metadata.skill-bridge.extra for a "
                 "later hop"
             )
@@ -1367,7 +1404,8 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
             for issue in report.issues:
                 color = "red" if issue.level == "error" else "yellow"
                 console.print(
-                    f"  [{color}]{issue.level}[/] [{issue.rule}] {issue.message}"
+                    f"  [{color}]{issue.level}[/] [{escape(issue.rule)}] "
+                    f"{escape(issue.message)}"
                 )
             failed += 0 if report.ok else 1
         console.print(
@@ -1381,9 +1419,14 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
     report = lint_skill(path, target)
     for issue in report.issues:
         color = "red" if issue.level == "error" else "yellow"
-        console.print(f"[{color}]{issue.level.upper()}[/] {issue.rule}: {issue.message}")
+        console.print(
+            f"[{color}]{issue.level.upper()}[/] {escape(issue.rule)}: "
+            f"{escape(issue.message)}"
+        )
     if report.ok:
-        console.print(f"{OK} {path.name} is what {target.value} expects")
+        console.print(
+            f"{OK} {escape(path.name)} is what {target.value} expects"
+        )
     if not report.ok:
         raise SystemExit(1)
 
@@ -1437,7 +1480,9 @@ def convert_cmd(
     else:
         skill_dirs = find_skills(source)
         if not skill_dirs:
-            console.print(f"[red]No SKILL.md files found under {source}[/red]")
+            console.print(
+                f"[red]No SKILL.md files found under {escape(str(source))}[/red]"
+            )
             raise SystemExit(1)
 
     base_out = output or Path.cwd() / "converted-skills"
@@ -1452,12 +1497,16 @@ def convert_cmd(
             result = convert_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
             total += 1
             console.print(
-                f"{OK} {result.skill_name} {ARROW} {fmt.value} ({result.output_dir})"
+                f"{OK} {escape(result.skill_name)} {ARROW} {fmt.value} "
+                f"({escape(str(result.output_dir))})"
             )
             for w in result.warnings:
                 _print_warning(w)
 
-    console.print(f"\n[bold]Converted {total} skill(s)[/bold] {ARROW} {base_out}")
+    console.print(
+        f"\n[bold]Converted {total} skill(s)[/bold] {ARROW} "
+        f"{escape(str(base_out))}"
+    )
 
 
 @main.command("reverse")
@@ -1491,13 +1540,17 @@ def reverse_cmd(
     src_root = resolve_skill_path(src_fmt, scope=scope, override=from_path)
     tgt_root = resolve_skill_path(tgt_fmt, scope=scope, override=to_path)
 
-    console.print(f"[bold]Source[/bold] ({src_fmt.value}): {src_root}")
-    console.print(f"[bold]Target[/bold] ({tgt_fmt.value}): {tgt_root}")
+    console.print(
+        f"[bold]Source[/bold] ({src_fmt.value}): {escape(str(src_root))}"
+    )
+    console.print(
+        f"[bold]Target[/bold] ({tgt_fmt.value}): {escape(str(tgt_root))}"
+    )
 
     if skill_name:
         skill_dir = src_root / skill_name
         if not (skill_dir / "SKILL.md").is_file():
-            console.print(f"[red]Skill not found: {skill_dir}[/red]")
+            console.print(f"[red]Skill not found: {escape(str(skill_dir))}[/red]")
             raise SystemExit(1)
         results = [convert_skill(skill_dir, tgt_fmt, tgt_root, validate=not no_validate)]
     else:
@@ -1585,7 +1638,7 @@ def sync_cmd(
         try:
             names = list(load_config(config).profiles)
         except FileNotFoundError as exc:
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{escape(str(exc))}[/red]")
             raise SystemExit(1) from exc
         if not names:
             console.print("[red]No profiles in the config to sync[/red]")
@@ -1618,10 +1671,10 @@ def sync_cmd(
         prof = cfg.get_profile(profile)
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{message}[/red]")
+        console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     if prof.auto_sources:
@@ -1629,7 +1682,10 @@ def sync_cmd(
     else:
         locs = prof.sources or ([prof.source] if prof.source else [])
         source_label = ", ".join(loc.describe() for loc in locs)
-    console.print(f"[bold]Profile:[/bold] {prof.name}  [bold]sources:[/bold] {source_label}")
+    console.print(
+        f"[bold]Profile:[/bold] {escape(prof.name)}  "
+        f"[bold]sources:[/bold] {escape(source_label)}"
+    )
 
     pick = None
     if prefer:
@@ -1652,10 +1708,10 @@ def sync_cmd(
         )
     except (FileNotFoundError, RemoteError) as exc:
         if not prune or isinstance(exc, RemoteError):
-            console.print(f"[red]{exc}[/red]")
+            console.print(f"[red]{escape(str(exc))}[/red]")
             raise SystemExit(1) from exc
         # Nothing left to import is exactly when pruning matters most.
-        console.print(f"{WARN} {exc}")
+        console.print(f"{WARN} {escape(str(exc))}")
     _print_results(results, dry_run=dry_run)
     skipped = sum(1 for result in results if result.skipped)
     verb = "Would write" if dry_run else "Synced"
@@ -1677,10 +1733,10 @@ def sync_cmd(
         )
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{message}[/red]")
+        console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     _print_removals(
@@ -1712,10 +1768,10 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
         prof = cfg.get_profile(profile)
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{message}[/red]")
+        console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     locs = prof.sources or ([prof.source] if prof.source else [])
@@ -1729,11 +1785,11 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
         try:
             path = checkout(loc.git, refresh=refresh)
         except RemoteError as exc:
-            console.print(f"[red]{loc.git.label}[/red]")
-            console.print(f"  {exc}")
+            console.print(f"[red]{escape(loc.git.label)}[/red]")
+            console.print(f"  {escape(str(exc))}")
             raise SystemExit(1) from exc
-        console.print(f"{loc.format.value:<14} {loc.git.label}")
-        console.print(f"  {ARROW} {path}")
+        console.print(f"{loc.format.value:<14} {escape(loc.git.label)}")
+        console.print(f"  {ARROW} {escape(str(path))}")
 
     console.print(f"\n[bold]{len(git_locs)} git source(s) ready[/bold]")
 
@@ -1756,7 +1812,7 @@ def watch_cmd(
         cfg = load_config(config)
         prof = cfg.get_profile(profile)
     except FileNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     roots = watch_roots(prof)
@@ -1764,7 +1820,7 @@ def watch_cmd(
     if roots:
         console.print(f"[bold]Watching[/bold] {label}:")
         for root in roots:
-            console.print(f"  {root}")
+            console.print(f"  {escape(str(root))}")
     else:
         console.print(
             f"[bold]Watching[/bold] {label}: "
@@ -1776,17 +1832,18 @@ def watch_cmd(
     console.print("Press Ctrl+C to stop.\n")
 
     def on_sync(reason, results):
-        console.print(f"\n[cyan]Sync triggered[/cyan] ({reason})")
+        console.print(f"\n[cyan]Sync triggered[/cyan] ({escape(str(reason))})")
         _print_results(results, show_path=False)
 
     def on_error(exc):
-        console.print(f"[red]Sync failed:[/red] {exc}")
+        console.print(f"[red]Sync failed:[/red] {escape(str(exc))}")
 
     def on_prune(removed):
         for item in removed:
             console.print(
-                f"[red]Removed[/red] {item.skill_name} "
-                f"({item.target_format.value}) [dim]{item.reason}[/dim]"
+                f"[red]Removed[/red] {escape(item.skill_name)} "
+                f"({item.target_format.value}) "
+                f"[dim]{escape(item.reason)}[/dim]"
             )
 
     try:
@@ -1800,7 +1857,7 @@ def watch_cmd(
             merge=merge,
         )
     except (ImportError, RuntimeError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
 
@@ -1839,9 +1896,11 @@ def paths_cmd(format_name: str, scope: str) -> None:
     load_exporters()
     if scope == "both":
         for name in ("global", "project"):
-            console.print(f"{name}: {resolve_skill_path(fmt, scope=name)}")
+            console.print(
+                f"{name}: {escape(str(resolve_skill_path(fmt, scope=name)))}"
+            )
         return
-    console.print(str(resolve_skill_path(fmt, scope=scope)))
+    console.print(escape(str(resolve_skill_path(fmt, scope=scope))))
 
 
 if __name__ == "__main__":

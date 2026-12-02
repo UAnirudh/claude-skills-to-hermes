@@ -14,6 +14,7 @@ import yaml
 from click.testing import CliRunner
 
 from skill_bridge import agent_paths
+from skill_bridge import cli
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main
 from skill_bridge.config import (
@@ -142,6 +143,25 @@ def test_prune_keeps_copies_whose_source_still_exists(tmp_path):
 
     assert outcome.plan.items == []
     assert (target / "demo" / "SKILL.md").is_file()
+
+
+def test_a_prune_line_keeps_brackets_in_a_copy_name(tmp_path, monkeypatch):
+    """A copied skill keeps the brackets its folder name has."""
+    # Wide enough that a long skill name is not folded mid-token.
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    (target / "demo").rename(target / "demo [old]")
+    shutil.rmtree(source / "demo")
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--prune", "--dry-run"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "demo [old] (hermes)" in result.output
 
 
 def test_prune_dry_run_reports_without_removing_or_syncing(tmp_path):
