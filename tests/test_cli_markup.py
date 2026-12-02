@@ -19,10 +19,9 @@ from skill_bridge import cli
 
 CLI = Path(cli.__file__).resolve()
 
-#: Values a print line may interpolate as they are: lists and counts this
-#: module builds itself (``names are ``len()`` results or our own literals``).
-#: Free text from a file is a field access, which is exactly what the
-#: tripwire below is about.
+#: Values a print line may interpolate as they are: names this module
+#: builds itself, counts, and the words it picked. Free text from a file is a
+#: field access, which is exactly what the tripwire below is about.
 SAFE_NAMES = {
     "ARROW",
     "OK",
