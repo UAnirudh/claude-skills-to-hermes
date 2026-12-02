@@ -157,18 +157,25 @@ def test_prune_dry_run_reports_without_removing_or_syncing(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "Would prune 1 skill(s)" in result.output
-    assert "Dry run: sync skipped" in result.output
+    assert "Dry run: nothing is written" in result.output
     assert (target / "demo" / "SKILL.md").is_file()
 
 
-def test_dry_run_without_prune_is_rejected(tmp_path):
+def test_dry_run_without_prune_does_not_plan_a_removal(tmp_path):
+    """--dry-run shows the sync only: deleting a copy still needs --prune."""
     source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "kept")
+    write_skill(source, "gone")
     config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    shutil.rmtree(source / "gone")
 
     result = CliRunner().invoke(main, ["sync", "--config", str(config), "--dry-run"])
 
-    assert result.exit_code == 2
-    assert "--prune" in result.output
+    assert result.exit_code == 0, result.output
+    assert "would kept -> hermes" in result.output
+    assert "Would prune" not in result.output
+    assert (target / "gone" / "SKILL.md").is_file()
 
 
 def test_a_reappearing_source_is_imported_again(tmp_path):

@@ -94,7 +94,9 @@ def _parse_format(value: str) -> AgentFormat:
         raise click.BadParameter(str(exc)) from exc
 
 
-def _print_results(results, *, show_path: bool = True) -> None:
+def _print_results(
+    results, *, show_path: bool = True, dry_run: bool = False
+) -> None:
     for r in results:
         if r.skipped:
             # A refused copy wrote nothing, so there is no path worth naming.
@@ -104,7 +106,8 @@ def _print_results(results, *, show_path: bool = True) -> None:
             )
         else:
             loc = f" ({r.output_dir})" if show_path else ""
-            console.print(f"{OK} {r.skill_name} {ARROW} {r.target_format.value}{loc}")
+            mark = "[cyan]would[/cyan]" if dry_run else OK
+            console.print(f"{mark} {r.skill_name} {ARROW} {r.target_format.value}{loc}")
         for w in r.warnings:
             console.print(f"  {WARN} {w}")
 
@@ -1512,7 +1515,7 @@ def reverse_cmd(
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="With --prune: report what would be removed, change nothing",
+    help="Report what sync would write and prune, change nothing",
 )
 @click.option(
     "--prefer",
@@ -1559,8 +1562,6 @@ def sync_cmd(
     lock_timeout: float,
 ) -> None:
     """Sync skills using skill-bridge.yaml profile (sources -> all targets)."""
-    if dry_run and not prune:
-        raise click.UsageError("--dry-run only applies together with --prune")
     if prefer and newest:
         raise click.UsageError("Use --prefer <harness> or --newest, not both")
     if merge and (prefer or newest):
@@ -1627,29 +1628,30 @@ def sync_cmd(
 
     results = []
     if dry_run:
-        console.print("[dim]Dry run: sync skipped, only pruning is reported.[/dim]")
-    else:
-        try:
-            results = run_sync(
-                profile_name=profile,
-                config_path=config,
-                skill_name=skill_name,
-                pick=pick,
-                merge=merge,
-                lock_wait=lock_timeout,
-            )
-        except (FileNotFoundError, RemoteError) as exc:
-            if not prune or isinstance(exc, RemoteError):
-                console.print(f"[red]{exc}[/red]")
-                raise SystemExit(1) from exc
-            # Nothing left to import is exactly when pruning matters most.
-            console.print(f"{WARN} {exc}")
-        _print_results(results)
-        skipped = sum(1 for result in results if result.skipped)
-        summary = f"[bold]Synced {len(results) - skipped} conversion(s)[/bold]"
-        if skipped:
-            summary += f" [dim]({skipped} skipped)[/dim]"
-        console.print(f"\n{summary}")
+        console.print("[dim]Dry run: nothing is written to any harness.[/dim]")
+    try:
+        results = run_sync(
+            profile_name=profile,
+            config_path=config,
+            skill_name=skill_name,
+            pick=pick,
+            merge=merge,
+            dry_run=dry_run,
+            lock_wait=lock_timeout,
+        )
+    except (FileNotFoundError, RemoteError) as exc:
+        if not prune or isinstance(exc, RemoteError):
+            console.print(f"[red]{exc}[/red]")
+            raise SystemExit(1) from exc
+        # Nothing left to import is exactly when pruning matters most.
+        console.print(f"{WARN} {exc}")
+    _print_results(results, dry_run=dry_run)
+    skipped = sum(1 for result in results if result.skipped)
+    verb = "Would write" if dry_run else "Synced"
+    summary = f"[bold]{verb} {len(results) - skipped} conversion(s)[/bold]"
+    if skipped:
+        summary += f" [dim]({skipped} skipped)[/dim]"
+    console.print(f"\n{summary}")
 
     if not prune:
         return

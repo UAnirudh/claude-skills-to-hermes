@@ -170,7 +170,7 @@ Then:
 ```bash
 skill-bridge sync                    # sync all skills once
 skill-bridge sync --prune            # also delete copies whose source was deleted/renamed
-skill-bridge sync --prune --dry-run  # list those copies, change nothing
+skill-bridge sync --dry-run          # show the writes and prunes, change nothing
 skill-bridge watch                   # re-sync on file changes
 skill-bridge sync --skill my-skill   # sync one skill
 skill-bridge sync --newest           # two harnesses hold a skill: take the copy edited last
@@ -231,7 +231,12 @@ exit code 1 says at least one did.
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those
 copies using the `.skill-bridge.json` marker to prove where each one came
-from; `--dry-run` lists them without writing.
+from. `sync --dry-run` reports the whole run instead of making it: each write
+it prints as `would`, with the notes it would print anyway (the merge it would
+combine, the copy a choice would keep, the copy it refuses to read), merges
+being worked out in a temporary directory, and prune's removals. Nothing is
+written to any harness directory; run the same command without `--dry-run` to
+write it.
 `skill-bridge uninstall --harness <id>` does the same for every copy Skill
 Bridge created in that harness (`--stale-only` limits it to copies whose
 source is gone, `--dry-run` previews either). A skill the harness authored
@@ -510,7 +515,7 @@ skill-bridge validate <skill-dir> [--harness <fmt> [--fail-on-lossy]]
 skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
-skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune [--dry-run]] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
+skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]

@@ -722,6 +722,138 @@ def test_cli_sync_reports_a_refused_copy_as_skipped(tmp_path):
     assert "(1 skipped)" in result.output
 
 
+def test_cli_sync_dry_run_reports_the_writes_without_writing(tmp_path):
+    """A dry run names each write and leaves the harnesses alone."""
+    source = tmp_path / "source"
+    _write_copy(source, "demo", "only copy", seen_at=_EARLY)
+    target = tmp_path / "target"
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "source": {"format": "claude-code", "path": str(source)},
+                        "targets": [{"format": "hermes", "path": str(target)}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--dry-run"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Dry run: nothing is written" in result.output
+    assert "would demo -> hermes" in result.output
+    assert "Would write 1 conversion(s)" in result.output
+    assert not (target / "demo").exists()
+
+    # The same command without --dry-run still writes, so nothing was already
+    # done behind the report.
+    real = CliRunner().invoke(main, ["sync", "--config", str(config)])
+    assert real.exit_code == 0, real.output
+    assert (target / "demo" / "SKILL.md").is_file()
+
+
+def test_cli_sync_dry_run_says_which_edit_it_would_drop(tmp_path):
+    """A dry run reports a choice between two edited copies, and writes none."""
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    for root, name in ((claude, "claude"), (hermes, "hermes")):
+        _write_copy(root, "demo", "generated copy", seen_at=_EARLY)
+        _mark_generated(root / "demo")
+        _edit_later(
+            root / "demo" / "SKILL.md",
+            (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
+            + f"\n## Edited in {name}\n",
+        )
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "sources": [
+                            {"format": "claude-code", "path": str(claude)},
+                            {"format": "hermes", "path": str(hermes)},
+                        ],
+                        "targets": [
+                            {"format": "codex", "path": str(tmp_path / "out")}
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--dry-run"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "was edited in claude-code and hermes" in result.output
+    assert "synced the claude-code copy" in result.output
+    assert "were not combined" in result.output
+    assert "would demo -> codex" in result.output
+    assert not (tmp_path / "out" / "demo").exists()
+
+
+def test_cli_sync_dry_run_says_what_a_merge_would_combine(tmp_path):
+    """--merge and --dry-run report the combination, and write none of it."""
+    _profile, (first, second) = _generated_copies(
+        tmp_path, AgentFormat.CLAUDE_CODE, AgentFormat.CLAUDE_CODE
+    )
+    _replace_text(
+        first / "SKILL.md",
+        "Second paragraph of the body.",
+        "Second paragraph, as the first harness sees it.",
+    )
+    _replace_text(
+        second / "SKILL.md",
+        "Second paragraph of the body.",
+        "Second paragraph, as the second harness sees it.",
+    )
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "sources": [
+                            {"format": "claude-code", "path": str(first.parent)},
+                            {"format": "claude-code", "path": str(second.parent)},
+                        ],
+                        "targets": [
+                            {"format": "codex", "path": str(tmp_path / "out")}
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--merge", "--dry-run"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "merged from" in result.output
+    assert "conflict markers" in result.output
+    assert "would demo -> codex" in result.output
+    assert not (tmp_path / "out" / "demo").exists()
+    # The merge read the copies: neither was rewritten.
+    for copy in (first, second):
+        assert "<<<<<<<" not in (copy / "SKILL.md").read_text(encoding="utf-8")
+
+
 def test_a_resolved_conflict_is_merged_with_other_harness_edits(tmp_path):
     """Resolving a conflict must not write over another harness's edit."""
     origin = tmp_path / "origin" / "demo"

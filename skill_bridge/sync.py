@@ -787,6 +787,53 @@ def reverse_convert(
     return results
 
 
+def _write_targets(
+    profile: SyncProfile,
+    location: SkillLocation,
+    skill_dir: Path,
+    *,
+    provenance: Path | None = None,
+) -> list[SkillLocation]:
+    """The targets `sync_skill_from` writes for a copy, in profile order.
+
+    The copy's own harness is skipped — it already holds the content — unless
+    the copy is a staged merge, which no harness holds.
+    """
+    return [
+        target
+        for target in profile.targets
+        if provenance is not None
+        or target.format != location.format
+        or os.path.realpath(target.path) != os.path.realpath(skill_dir.parent)
+    ]
+
+
+def _planned_results(
+    profile: SyncProfile, entry: _ChosenCopy
+) -> list[ConversionResult]:
+    """The writes `sync_skill_from` would make for one copy, without making them."""
+    if pending_fetch(entry.skill_dir) is not None or source_disappeared(
+        entry.skill_dir
+    ):
+        return []
+    if entry.provenance is None:
+        found = _unresolved_markers(entry.skill_dir)
+        if found:
+            return _refused_copy(entry.skill_dir, found, profile)
+    slug = slugify_name(entry.skill_dir.name)
+    return [
+        ConversionResult(
+            source=entry.skill_dir,
+            target_format=target.format,
+            output_dir=target.path / slug,
+            skill_name=slug,
+        )
+        for target in _write_targets(
+            profile, entry.location, entry.skill_dir, provenance=entry.provenance
+        )
+    ]
+
+
 def sync_skill_from(
     profile: SyncProfile,
     location: SkillLocation,
@@ -814,12 +861,9 @@ def sync_skill_from(
             return _refused_copy(skill_dir, found, profile)
     origin = _git_origin(location, skill_dir)
     results: list[ConversionResult] = []
-    for target in profile.targets:
-        if provenance is None and (
-            target.format == location.format
-            and os.path.realpath(target.path) == os.path.realpath(skill_dir.parent)
-        ):
-            continue
+    for target in _write_targets(
+        profile, location, skill_dir, provenance=provenance
+    ):
         results.append(
             convert_skill(
                 skill_dir,
@@ -882,12 +926,17 @@ def sync_profile(
     pick: SourcePick | None = None,
     merge: bool = False,
     implicit_merge: bool = False,
+    dry_run: bool = False,
 ) -> list[ConversionResult]:
     """Convert source skills (one or many harnesses) to all targets in a profile.
 
     ``merge`` combines copies edited in more than one harness instead of picking
     one; see `collect_source_entries`. ``implicit_merge`` marks a ``merge`` the
     caller decided on rather than the user, so its result is reported.
+    ``dry_run`` plans the same writes and reports them without writing to any
+    target. The merges it would combine are still worked out, in the temporary
+    directory a merge uses, so its notes read the same and the copies are only
+    read.
     """
     if merge and pick is not None:
         raise ValueError("Use pick or merge, not both")
@@ -929,9 +978,15 @@ def sync_profile(
 
         results: list[ConversionResult] = []
         for entry in entries:
-            produced = sync_skill_from(
-                profile, entry.location, entry.skill_dir, provenance=entry.provenance
-            )
+            if dry_run:
+                produced = _planned_results(profile, entry)
+            else:
+                produced = sync_skill_from(
+                    profile,
+                    entry.location,
+                    entry.skill_dir,
+                    provenance=entry.provenance,
+                )
             note = notes.get(os.path.realpath(entry.skill_dir))
             if note and produced:
                 # Once per skill, not once per target: it describes the choice.
@@ -950,13 +1005,16 @@ def run_sync(
     skill_name: str | None = None,
     pick: SourcePick | None = None,
     merge: bool = False,
+    dry_run: bool = False,
     lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[ConversionResult]:
     """Convert every source to every target, under the profile's run lock."""
     config: BridgeConfig = load_config(config_path)
     profile = config.get_profile(profile_name)
     with exclusive_run(lock_path(config.config_path), wait=lock_wait):
-        return sync_profile(profile, skill_name=skill_name, pick=pick, merge=merge)
+        return sync_profile(
+            profile, skill_name=skill_name, pick=pick, merge=merge, dry_run=dry_run
+        )
 
 
 def run_prune(
