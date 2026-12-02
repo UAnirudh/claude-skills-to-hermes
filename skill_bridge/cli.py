@@ -1418,9 +1418,27 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
     express.
 
     The format comes from the copy's provenance marker, or from --harness.
-    --matrix converts the given skill into all 17 formats and lints each
-    result, which is how the exporter matrix is checked end to end.
+    A directory that holds several copies is linted copy by copy against each
+    one's own marker, naming every copy, so a whole converted folder is one
+    command; --matrix still takes one skill directory, since it converts that
+    skill into all 17 formats and lints each result, which is how the exporter
+    matrix is checked end to end.
     """
+    skill_dirs = find_skills(path)
+    if not skill_dirs:
+        console.print(
+            f"[red]No SKILL.md files found under {escape(str(path))}[/red]"
+        )
+        raise SystemExit(1)
+    # A path that is itself a copy keeps the one-line report it always had;
+    # walking a tree names each copy, because a bare "sections: ..." among
+    # forty checks would not say which copy the harness will not read.
+    one = len(skill_dirs) == 1 and skill_dirs[0] == Path(path).resolve()
+    if as_matrix and not one:
+        raise click.UsageError(
+            "--matrix converts one skill; pass a skill directory"
+        )
+
     if as_matrix:
         reports = lint_matrix(path)
         failed = 0
@@ -1444,24 +1462,53 @@ def lint_cmd(path: Path, harness: str | None, as_matrix: bool) -> None:
             raise SystemExit(1)
         return
 
-    target = _lint_format(path, harness)
-    report = lint_skill(path, target)
-    for issue in report.issues:
-        color = "red" if issue.level == "error" else "yellow"
+    failed = 0
+    for skill_dir in skill_dirs:
+        label = escape(skill_dir.name)
+        target = _lint_target(skill_dir, harness)
+        if target is None:
+            if one:
+                console.print(
+                    "[red]No provenance marker here: pass --harness with "
+                    "the format this copy is for.[/red]"
+                )
+            else:
+                console.print(
+                    f"[red]{label}: no provenance marker; pass --harness "
+                    "with the format this copy is for.[/red]"
+                )
+            failed += 1
+            continue
+        report = lint_skill(skill_dir, target)
+        where = "" if one else f"{label}: "
+        for issue in report.issues:
+            color = "red" if issue.level == "error" else "yellow"
+            console.print(
+                f"[{color}]{escape(issue.level.upper())}[/] "
+                f"{where}{escape(issue.rule)}: {escape(issue.message)}"
+            )
+        if report.ok:
+            console.print(f"{OK} {label} is what {target.value} expects")
+        else:
+            failed += 1
+
+    if not one:
         console.print(
-            f"[{color}]{escape(issue.level.upper())}[/] {escape(issue.rule)}: "
-            f"{escape(issue.message)}"
+            f"\n[bold]{len(skill_dirs)} copy(ies) checked, {failed} failed"
+            "[/bold]"
         )
-    if report.ok:
-        console.print(
-            f"{OK} {escape(path.name)} is what {target.value} expects"
-        )
-    if not report.ok:
+
+    if failed:
         raise SystemExit(1)
 
 
-def _lint_format(path: Path, harness: str | None) -> AgentFormat:
-    """The format to lint a copy against: --harness, or its marker."""
+def _lint_target(path: Path, harness: str | None) -> AgentFormat | None:
+    """The format to lint a copy against: --harness, or its marker.
+
+    ``None`` means neither named one. One copy cannot guess it and stops, but
+    a tree run names the copy and goes on, so one markerless folder does not
+    hide the result for every other copy beside it.
+    """
     if harness:
         return _parse_format(harness)
     recorded = read_marker(path).get("target-format")
@@ -1470,11 +1517,7 @@ def _lint_format(path: Path, harness: str | None) -> AgentFormat:
             return AgentFormat(str(recorded))
         except ValueError:
             pass
-    console.print(
-        "[red]No provenance marker here: pass --harness with the format "
-        "this copy is for.[/red]"
-    )
-    raise SystemExit(1)
+    return None
 
 
 @main.command("convert")

@@ -512,7 +512,7 @@ skill-bridge detect [--scope global|project|both]   # every harness + whether it
 skill-bridge list-formats
 skill-bridge inspect <skill-dir>
 skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]]
-skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
+skill-bridge lint <path> [--harness <fmt>] [--matrix]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
@@ -566,7 +566,7 @@ error. A path that holds several skills — an installed harness directory, or t
 each one, and the run fails when any of them is invalid, so a whole import is
 one command in CI.
 
-`skill-bridge lint <skill-dir>` checks the other direction: not whether a skill
+`skill-bridge lint <path>` checks the other direction: not whether a skill
 is valid Agent Skills, but whether the copy is what one harness reads. The
 format comes from the copy's provenance marker (`--harness` overrides it), and
 the report names a field only another harness understands, `allowed-tools` in
@@ -574,8 +574,10 @@ the wrong shape (a YAML list for Devin, a space-separated string elsewhere), a
 `reference/` folder that should be `references/`, a carrier entry duplicating a
 field the harness reads at the top level, or Hermes output without its
 `## When to Use` section and `metadata.hermes` block. `--matrix` converts the
-skill into all 17 formats and lints each result, which is how the exporters are
-checked against the formats they write.
+skill into all 17 formats and lints each result, which is how the exporters are checked against the formats they write.
+A path that holds several copies is linted copy by copy, each against its own
+marker and named on every line, so a whole converted folder is one command;
+`--matrix` still takes one skill directory.
 
 Source detection is just as broad: skills are attributed to a harness by any of
 its install layouts, including the user-level ones (`~/.config/devin/skills`,
