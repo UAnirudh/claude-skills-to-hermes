@@ -187,6 +187,86 @@ def test_convert_dry_run_says_a_plain_refresh_would_replace_the_copy(tmp_path):
     assert "hand-written" not in result.output
 
 
+def test_convert_refuses_to_replace_a_hand_written_skill(tmp_path):
+    out = tmp_path / "out"
+    hand = out / ".hermes" / "skills" / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["convert", str(EXAMPLE), "--to", "hermes", "--output", str(out)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    # Refused, not done: the hand-written skill is still the one there.
+    assert "# Mine" in mine.read_text(encoding="utf-8")
+
+
+def test_convert_refuses_to_replace_a_copy_edited_by_hand(tmp_path):
+    out = tmp_path / "out"
+    args = ["convert", str(EXAMPLE), "--to", "hermes", "--output", str(out)]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    skill_md = out / ".hermes" / "skills" / "code-review" / "SKILL.md"
+    edited = skill_md.read_text(encoding="utf-8") + "\n# mine too\n"
+    skill_md.write_text(edited, encoding="utf-8")
+
+    result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    # Refused, not done: the edit is still in the copy.
+    assert skill_md.read_text(encoding="utf-8") == edited
+
+
+def test_convert_force_replaces_a_hand_written_skill(tmp_path):
+    out = tmp_path / "out"
+    hand = out / ".hermes" / "skills" / "code-review"
+    hand.mkdir(parents=True)
+    skill_md = hand / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "convert",
+            str(EXAMPLE),
+            "--to",
+            "hermes",
+            "--output",
+            str(out),
+            "--force",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    text = skill_md.read_text(encoding="utf-8")
+    assert "# Code Review" in text
+    assert "# Mine" not in text
+
+
+def test_convert_force_replaces_a_copy_edited_by_hand(tmp_path):
+    out = tmp_path / "out"
+    args = ["convert", str(EXAMPLE), "--to", "hermes", "--output", str(out)]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    skill_md = out / ".hermes" / "skills" / "code-review" / "SKILL.md"
+    skill_md.write_text(
+        skill_md.read_text(encoding="utf-8") + "\n# mine too\n", encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(main, [*args, "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert "# mine too" not in skill_md.read_text(encoding="utf-8")
+
+
 def test_convert_dry_run_reports_the_files_without_writing(tmp_path):
     out = tmp_path / "out"
 

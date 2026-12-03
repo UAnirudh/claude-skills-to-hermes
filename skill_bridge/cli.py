@@ -36,7 +36,12 @@ from skill_bridge.config import (
     save_config,
     update_auto_import_config,
 )
-from skill_bridge.converter import convert_batch, convert_skill, plan_skill
+from skill_bridge.converter import (
+    ExistingCopyError,
+    convert_batch,
+    convert_skill,
+    plan_skill,
+)
 from skill_bridge.diff import diff_profile, render as render_diff
 from skill_bridge.lint import lint_matrix, lint_skill
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, LockTimeout
@@ -1709,12 +1714,18 @@ def _lint_target(path: Path, harness: str | None) -> AgentFormat | None:
     is_flag=True,
     help="Report what each conversion would write, change nothing",
 )
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace a hand-written skill or a copy edited by hand",
+)
 def convert_cmd(
     source: Path,
     targets: tuple[str, ...],
     output: Path | None,
     no_validate: bool,
     dry_run: bool,
+    force: bool,
 ) -> None:
     """Convert one skill or a tree of skills to target agent format(s).
 
@@ -1724,6 +1735,11 @@ def convert_cmd(
     and `--no-validate` are the ones a real run would produce. It also says
     when a copy is already where one would land, and warns when that copy is
     hand-written or was edited by hand, because a run replaces it.
+
+    A run only replaces a copy skill-bridge wrote itself and nobody edited
+    since: a hand-written skill, or one whose edits are somebody's work, stops
+    the run with exit code 1 and is left exactly as it is. `--force` is the
+    deliberate way to replace that copy anyway.
     """
     load_exporters()
     formats = [_parse_format(t) for t in targets]
@@ -1761,12 +1777,21 @@ def convert_cmd(
                     if not existing.generated:
                         _print_warning(
                             "a hand-written skill is already there; "
-                            "converting replaces it"
+                            + (
+                                "converting replaces it (--force)"
+                                if force
+                                else "converting needs --force to replace it"
+                            )
                         )
                     elif existing.edited:
                         _print_warning(
-                            "the copy there was edited by hand; converting "
-                            "replaces those edits"
+                            "the copy there was edited by hand; "
+                            + (
+                                "converting replaces those edits (--force)"
+                                if force
+                                else "converting needs --force to replace "
+                                "those edits"
+                            )
                         )
                     else:
                         console.print(
@@ -1779,7 +1804,17 @@ def convert_cmd(
                 for w in plan.warnings:
                     _print_warning(w)
                 continue
-            result = convert_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
+            try:
+                result = convert_skill(
+                    skill_dir,
+                    fmt,
+                    fmt_out,
+                    validate=not no_validate,
+                    protect_existing=not force,
+                )
+            except ExistingCopyError as exc:
+                console.print(f"[red]{escape(str(exc))}[/red]")
+                raise SystemExit(1) from exc
             total += 1
             console.print(
                 f"{OK} {escape(result.skill_name)} {ARROW} {fmt.value} "

@@ -516,7 +516,7 @@ skill-bridge list-formats
 skill-bridge inspect <skill-dir>
 skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--schema]]
 skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
-skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run]
+skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
@@ -535,7 +535,12 @@ folder it would write them in, without creating either: the export runs in a
 temporary directory, so the list and the warnings are the ones a real run
 produces. When a copy is already where a conversion would land, it says so,
 and warns when that copy is hand-written or was edited by hand since it was
-converted, since a run replaces it either way.
+converted, which a run needs `--force` to replace.
+
+A run replaces a copy already there only when Skill Bridge wrote it itself and
+nobody edited it since — a refresh. A hand-written skill, or a copy whose
+edits are somebody's work, stops the run with exit code 1 and is left exactly
+as it is; `--force` is the deliberate way to replace that copy.
 
 ## What gets converted
 

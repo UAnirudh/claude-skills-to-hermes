@@ -104,6 +104,7 @@ def convert_skill(
     source_git: dict[str, str] | None = None,
     provenance: Path | None = None,
     local_changes: bool = False,
+    protect_existing: bool = False,
 ) -> ConversionResult:
     """Convert one skill directory into ``target_format``.
 
@@ -112,6 +113,10 @@ def convert_skill(
     temporary directory, which must never be recorded because it will be gone by
     the next run. ``local_changes`` marks a copy whose content the source cannot
     reproduce, so a later source change is a decision rather than a refresh.
+    ``protect_existing`` refuses instead of replacing a copy already at the
+    destination that skill-bridge did not write, or that somebody edited since
+    (``ExistingCopyError``); a caller that planned every copy it touches —
+    `sync`, `adopt` — leaves it off and replaces the copy it chose.
     """
     load_exporters()
     bundle = load_skill(source)
@@ -144,6 +149,10 @@ def convert_skill(
             local_changes=local_changes,
         )
         final_dir = out / Path(result.output_dir).relative_to(holder)
+        if protect_existing:
+            existing = _existing_copy(final_dir)
+            if existing is not None and (not existing.generated or existing.edited):
+                raise ExistingCopyError(existing)
         _swap_into_place(Path(result.output_dir), final_dir, holder=holder)
     finally:
         shutil.rmtree(holder, ignore_errors=True)
@@ -180,6 +189,26 @@ def _existing_copy(path: Path) -> ExistingCopy | None:
         except OSError:
             edited = True  # unreadable: not ours to overwrite blind
     return ExistingCopy(path=path, generated=generated, edited=edited)
+
+
+class ExistingCopyError(RuntimeError):
+    """A conversion would replace a copy it may not overwrite without --force.
+
+    Raised only for a caller that asked for the guard (``protect_existing``):
+    the copy is either not ours to replace at all, or its edits are somebody's
+    work, and either way the run is refused rather than silently made.
+    """
+
+    def __init__(self, existing: ExistingCopy) -> None:
+        self.existing = existing
+        what = (
+            "a hand-written skill"
+            if not existing.generated
+            else "a copy edited by hand"
+        )
+        super().__init__(
+            f"{what} is already at {existing.path}; pass --force to replace it"
+        )
 
 
 @dataclass(frozen=True)
