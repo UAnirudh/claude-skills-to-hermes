@@ -41,6 +41,7 @@ from skill_bridge.converter import (
     convert_batch,
     convert_skill,
     plan_skill,
+    preflight_existing,
 )
 from skill_bridge.diff import diff_profile, render as render_diff
 from skill_bridge.lint import lint_matrix, lint_skill
@@ -1740,6 +1741,10 @@ def convert_cmd(
     since: a hand-written skill, or one whose edits are somebody's work, stops
     the run with exit code 1 and is left exactly as it is. `--force` is the
     deliberate way to replace that copy anyway.
+
+    A run over a tree checks every destination before writing any of them, so
+    when one skill would be replaced none of them is converted: the run would
+    otherwise leave the skills before it converted and the rest not.
     """
     load_exporters()
     formats = [_parse_format(t) for t in targets]
@@ -1755,14 +1760,31 @@ def convert_cmd(
             raise SystemExit(1)
 
     base_out = output or Path.cwd() / "converted-skills"
-    total = 0
-    files = 0
-
+    placements = []
     for fmt in formats:
         exporter = get_exporter(fmt)
         fmt_out = base_out if len(formats) == 1 else base_out / fmt.value
-        fmt_out = fmt_out / exporter.default_output_subdir
+        placements.append((fmt, fmt_out / exporter.default_output_subdir))
 
+    if not dry_run and not force:
+        # Every destination before any of them is written: refusing only when
+        # the offending skill is reached would leave the ones before it
+        # converted and every skill after it untouched.
+        refusals = [
+            existing
+            for fmt, fmt_out in placements
+            for existing in preflight_existing(skill_dirs, fmt, fmt_out)
+        ]
+        if refusals:
+            for existing in refusals:
+                refused = ExistingCopyError(existing)
+                console.print(f"[red]{escape(str(refused))}[/red]")
+            raise SystemExit(1)
+
+    total = 0
+    files = 0
+
+    for fmt, fmt_out in placements:
         for skill_dir in skill_dirs:
             if dry_run:
                 plan = plan_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
@@ -1845,6 +1867,11 @@ def convert_cmd(
 @click.option("--scope", type=click.Choice(["global", "project"]), default="global")
 @click.option("--skill", "skill_name", default=None, help="Convert a single skill by directory name")
 @click.option("--no-validate", is_flag=True)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace a hand-written skill or a copy edited by hand",
+)
 def reverse_cmd(
     source_format: str,
     target_format: str,
@@ -1853,6 +1880,7 @@ def reverse_cmd(
     scope: str,
     skill_name: str | None,
     no_validate: bool,
+    force: bool,
 ) -> None:
     """Reverse-convert skills between agent install directories.
 
@@ -1861,6 +1889,10 @@ def reverse_cmd(
       skill-bridge reverse --from hermes --to claude-code
 
       skill-bridge reverse --from codex --to cursor --scope project
+
+    A hand-written skill, or a copy whose edits are somebody's work, is not
+    replaced: the run stops with exit code 1 and leaves that copy exactly as
+    it is. `--force` is the deliberate way to replace it anyway.
     """
     src_fmt = _parse_format(source_format)
     tgt_fmt = _parse_format(target_format)
@@ -1875,21 +1907,34 @@ def reverse_cmd(
         f"[bold]Target[/bold] ({tgt_fmt.value}): {escape(str(tgt_root))}"
     )
 
-    if skill_name:
-        skill_dir = src_root / skill_name
-        if not (skill_dir / "SKILL.md").is_file():
-            console.print(f"[red]Skill not found: {escape(str(skill_dir))}[/red]")
-            raise SystemExit(1)
-        results = [convert_skill(skill_dir, tgt_fmt, tgt_root, validate=not no_validate)]
-    else:
-        results = reverse_convert(
-            src_fmt,
-            tgt_fmt,
-            source_path=from_path,
-            target_path=to_path,
-            scope=scope,
-            validate=not no_validate,
-        )
+    try:
+        if skill_name:
+            skill_dir = src_root / skill_name
+            if not (skill_dir / "SKILL.md").is_file():
+                console.print(f"[red]Skill not found: {escape(str(skill_dir))}[/red]")
+                raise SystemExit(1)
+            results = [
+                convert_skill(
+                    skill_dir,
+                    tgt_fmt,
+                    tgt_root,
+                    validate=not no_validate,
+                    protect_existing=not force,
+                )
+            ]
+        else:
+            results = reverse_convert(
+                src_fmt,
+                tgt_fmt,
+                source_path=from_path,
+                target_path=to_path,
+                scope=scope,
+                validate=not no_validate,
+                protect_existing=not force,
+            )
+    except ExistingCopyError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
 
     _print_results(results)
     console.print(f"\n[bold]Reverse sync complete:[/bold] {len(results)} skill(s)")
@@ -2196,13 +2241,24 @@ def watch_cmd(
 @click.option("--all-agents", is_flag=True, help="Convert to every supported agent format")
 @click.option("--to", "targets", multiple=True, help="Target format(s) when not using --all-agents")
 @click.option("-o", "--output", type=click.Path(file_okay=False, path_type=Path), default=None)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace hand-written skills or copies edited by hand",
+)
 def batch_cmd(
     source_root: Path,
     all_agents: bool,
     targets: tuple[str, ...],
     output: Path | None,
+    force: bool,
 ) -> None:
-    """Batch-convert every skill under a directory tree."""
+    """Batch-convert every skill under a directory tree.
+
+    A hand-written skill, or a copy whose edits are somebody's work, is not
+    replaced: the run stops with exit code 1 and leaves that skill exactly as
+    it is. `--force` is the deliberate way to replace it anyway.
+    """
     load_exporters()
     if all_agents:
         formats = [e.format_id for e in all_exporters()]
@@ -2212,7 +2268,13 @@ def batch_cmd(
         console.print("[red]Specify --all-agents or one or more --to formats[/red]")
         raise SystemExit(1)
 
-    results = convert_batch(source_root, formats, output)
+    try:
+        results = convert_batch(
+            source_root, formats, output, protect_existing=not force
+        )
+    except ExistingCopyError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
     _print_results(results)
     console.print(f"\n[bold]Done:[/bold] {len(results)} conversions")
 

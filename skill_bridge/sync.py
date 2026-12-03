@@ -761,11 +761,16 @@ def reverse_convert(
     scope: str = "global",
     project: Path | None = None,
     validate: bool = True,
+    protect_existing: bool = False,
 ) -> list[ConversionResult]:
     """
     Convert all skills from one agent's install directory to another.
 
     Example: Hermes ~/.hermes/skills -> Claude Code ~/.claude/skills
+
+    ``protect_existing`` refuses instead of replacing a destination copy
+    skill-bridge did not write, or that somebody edited since
+    (``ExistingCopyError``), rather than silently overwriting it.
     """
     src_root = resolve_skill_path(source_format, scope=scope, project=project, override=source_path)
     dst_root = resolve_skill_path(target_format, scope=scope, project=project, override=target_path)
@@ -783,7 +788,15 @@ def reverse_convert(
     for skill_dir in skills:
         if same_root and source_format == target_format:
             continue
-        results.append(convert_skill(skill_dir, target_format, dst_root, validate=validate))
+        results.append(
+            convert_skill(
+                skill_dir,
+                target_format,
+                dst_root,
+                validate=validate,
+                protect_existing=protect_existing,
+            )
+        )
     return results
 
 

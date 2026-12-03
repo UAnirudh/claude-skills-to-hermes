@@ -267,6 +267,35 @@ def test_convert_force_replaces_a_copy_edited_by_hand(tmp_path):
     assert "# mine too" not in skill_md.read_text(encoding="utf-8")
 
 
+def test_convert_checks_every_destination_before_writing_any(tmp_path):
+    src = tmp_path / "src"
+    for name in ("early", "late"):
+        skill = src / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: A skill called {name}.\n---\n\n"
+            f"# {name}\n",
+            encoding="utf-8",
+        )
+    out = tmp_path / "out"
+    late = out / ".hermes" / "skills" / "late"
+    late.mkdir(parents=True)
+    (late / "SKILL.md").write_text(
+        "---\nname: late\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["convert", str(src), "--to", "hermes", "--output", str(out)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    # Refused before writing: the skill that sorts first is not converted.
+    assert not (out / ".hermes" / "skills" / "early").exists()
+    assert "# Mine" in (late / "SKILL.md").read_text(encoding="utf-8")
+
+
 def test_convert_dry_run_reports_the_files_without_writing(tmp_path):
     out = tmp_path / "out"
 
@@ -289,6 +318,140 @@ def test_convert_dry_run_reports_the_files_without_writing(tmp_path):
     assert str(out / ".hermes" / "skills" / "code-review") in result.output
     assert "Would write" in result.output
     assert not out.exists()
+
+
+def test_reverse_refuses_to_replace_a_hand_written_skill(tmp_path):
+    src = tmp_path / "hermes" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    tgt = tmp_path / "claude"
+    hand = tgt / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(tmp_path / "hermes"),
+            "--to-path",
+            str(tgt),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    assert "# Mine" in mine.read_text(encoding="utf-8")
+
+
+def test_reverse_force_replaces_a_hand_written_skill(tmp_path):
+    src = tmp_path / "hermes" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    tgt = tmp_path / "claude"
+    hand = tgt / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(tmp_path / "hermes"),
+            "--to-path",
+            str(tgt),
+            "--force",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    text = mine.read_text(encoding="utf-8")
+    assert "# Source" in text
+    assert "# Mine" not in text
+
+
+def test_batch_refuses_to_replace_a_hand_written_skill(tmp_path):
+    src = tmp_path / "src" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    hand = out / "hermes" / ".hermes" / "skills" / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["batch", str(tmp_path / "src"), "--to", "hermes", "-o", str(out)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    assert "# Mine" in mine.read_text(encoding="utf-8")
+
+
+def test_batch_force_replaces_a_hand_written_skill(tmp_path):
+    src = tmp_path / "src" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    hand = out / "hermes" / ".hermes" / "skills" / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "batch",
+            str(tmp_path / "src"),
+            "--to",
+            "hermes",
+            "-o",
+            str(out),
+            "--force",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    text = mine.read_text(encoding="utf-8")
+    assert "# Source" in text
+    assert "# Mine" not in text
 
 
 def test_hermes_adds_metadata(tmp_path):

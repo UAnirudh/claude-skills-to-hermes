@@ -517,7 +517,7 @@ skill-bridge inspect <skill-dir>
 skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--schema]]
 skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
 skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
-skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
+skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--force]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
@@ -526,7 +526,7 @@ skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
 skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge]
-skill-bridge batch <root> --all-agents | --to <format>
+skill-bridge batch <root> --all-agents | --to <format> [--force]
 skill-bridge paths <format> [--scope global|project|both]
 ```
 
@@ -539,8 +539,10 @@ converted, which a run needs `--force` to replace.
 
 A run replaces a copy already there only when Skill Bridge wrote it itself and
 nobody edited it since — a refresh. A hand-written skill, or a copy whose
-edits are somebody's work, stops the run with exit code 1 and is left exactly
-as it is; `--force` is the deliberate way to replace that copy.
+edits are somebody's work, stops `convert`, `reverse` and `batch` with exit
+code 1 and is left exactly as it is; `--force` is the deliberate way to
+replace that copy. `convert` over a tree checks every destination before
+writing any of them, so when one skill would be replaced it converts none.
 
 ## What gets converted
 

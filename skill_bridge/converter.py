@@ -268,13 +268,36 @@ def plan_skill(
     )
 
 
+def preflight_existing(
+    skill_dirs: list[Path],
+    target_format: AgentFormat,
+    output_root: Path,
+) -> list[ExistingCopy]:
+    """Every copy a run over ``skill_dirs`` would refuse to replace.
+
+    ``plan_skill`` checks one destination; a run over a tree asks this first,
+    so a copy it may not replace is found before any earlier skill has been
+    written and the rest are left unconverted. Each skill is planned without
+    validation, whose warnings a run prints only while converting it.
+    """
+    found: list[ExistingCopy] = []
+    for skill_dir in skill_dirs:
+        plan = plan_skill(skill_dir, target_format, output_root, validate=False)
+        existing = plan.existing
+        if existing is not None and (not existing.generated or existing.edited):
+            found.append(existing)
+    return found
+
+
 def convert_batch(
     source_root: Path,
     target_formats: list[AgentFormat],
     output_base: Path | None = None,
     *,
     validate: bool = True,
+    protect_existing: bool = False,
 ) -> list[ConversionResult]:
+    """Convert a whole tree; ``protect_existing`` refuses rather than replaces."""
     load_exporters()
     skills = find_skills(source_root)
     if not skills:
@@ -286,5 +309,13 @@ def convert_batch(
     for skill_dir in skills:
         for fmt in target_formats:
             out = base / fmt.value / get_exporter(fmt).default_output_subdir
-            results.append(convert_skill(skill_dir, fmt, out, validate=validate))
+            results.append(
+                convert_skill(
+                    skill_dir,
+                    fmt,
+                    out,
+                    validate=validate,
+                    protect_existing=protect_existing,
+                )
+            )
     return results
