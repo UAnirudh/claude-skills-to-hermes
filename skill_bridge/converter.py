@@ -6,10 +6,11 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from skill_bridge.formats.base import get_exporter, load_exporters
-from skill_bridge.models import AgentFormat, ConversionResult
+from skill_bridge.models import AgentFormat, ConversionResult, SkillBundle
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import tree_hash, write_marker
 from skill_bridge.validator import validate_skill
@@ -81,6 +82,14 @@ def _swap_into_place(staged: Path, dest: Path, *, holder: Path) -> None:
         raise
 
 
+def _validation_warnings(bundle: SkillBundle, validate: bool) -> list[str]:
+    """The warnings a run says before exporting, shared by a plan and a run."""
+    if not validate:
+        return []
+    report = validate_skill(bundle, strict_dir_name=False)
+    return [f"[{issue.level}] {issue.field}: {issue.message}" for issue in report.issues]
+
+
 def convert_skill(
     source: Path,
     target_format: AgentFormat,
@@ -101,11 +110,7 @@ def convert_skill(
     """
     load_exporters()
     bundle = load_skill(source)
-    warnings: list[str] = []
-
-    if validate:
-        report = validate_skill(bundle, strict_dir_name=False)
-        warnings.extend(f"[{i.level}] {i.field}: {i.message}" for i in report.issues)
+    warnings = _validation_warnings(bundle, validate)
 
     # Fingerprint the source before exporting, so `doctor` can tell a copy is
     # behind without converting anything again.
@@ -141,6 +146,60 @@ def convert_skill(
     result.output_dir = final_dir
     result.warnings = warnings + result.warnings
     return result
+
+
+@dataclass(frozen=True)
+class ConversionPlan:
+    """What ``convert_skill`` would write, listed without writing any of it."""
+
+    skill_name: str
+    target_format: AgentFormat
+    #: Where the copy would land, which a plan never creates.
+    output_dir: Path
+    #: Files the exporter would write, relative to ``output_dir``, in order.
+    files: list[Path]
+    warnings: list[str] = field(default_factory=list)
+
+
+def plan_skill(
+    source: Path,
+    target_format: AgentFormat,
+    output_root: Path | None = None,
+    *,
+    validate: bool = True,
+) -> ConversionPlan:
+    """List the copy ``convert_skill`` would write, touching nothing.
+
+    The export still runs, in a temporary directory — which is where a real
+    run stages its copy too — so the files and the warnings are the ones a run
+    would produce. The output folder is never created, no staging holder is
+    left anywhere, and nothing is renamed into place. The provenance marker
+    is not listed: it is written by the conversion, not by the exporter.
+    """
+    load_exporters()
+    bundle = load_skill(source)
+    warnings = _validation_warnings(bundle, validate)
+    exporter = get_exporter(target_format)
+    out = Path(output_root or default_output_root(target_format))
+    # In the system temp directory, never beside the output root: that folder
+    # must not be created, not even for the length of a run.
+    holder = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX))
+    try:
+        result = exporter.export(bundle, holder)
+        copy = Path(result.output_dir)
+        files = sorted(
+            path.relative_to(copy) for path in copy.rglob("*") if path.is_file()
+        )
+        output_dir = out / copy.relative_to(holder)
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
+    return ConversionPlan(
+        skill_name=bundle.name,
+        target_format=target_format,
+        output_dir=output_dir,
+        files=files,
+        warnings=warnings + result.warnings,
+    )
 
 
 def convert_batch(

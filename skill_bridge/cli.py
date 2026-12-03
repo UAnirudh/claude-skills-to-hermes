@@ -36,7 +36,7 @@ from skill_bridge.config import (
     save_config,
     update_auto_import_config,
 )
-from skill_bridge.converter import convert_batch, convert_skill
+from skill_bridge.converter import convert_batch, convert_skill, plan_skill
 from skill_bridge.diff import diff_profile, render as render_diff
 from skill_bridge.lint import lint_matrix, lint_skill
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, LockTimeout
@@ -1704,13 +1704,25 @@ def _lint_target(path: Path, harness: str | None) -> AgentFormat | None:
     help="Output directory (default: ./converted-skills/<format>/...)",
 )
 @click.option("--no-validate", is_flag=True, help="Skip pre-conversion validation warnings")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Report what each conversion would write, change nothing",
+)
 def convert_cmd(
     source: Path,
     targets: tuple[str, ...],
     output: Path | None,
     no_validate: bool,
+    dry_run: bool,
 ) -> None:
-    """Convert one skill or a tree of skills to target agent format(s)."""
+    """Convert one skill or a tree of skills to target agent format(s).
+
+    `--dry-run` lists the files each conversion would write, and the folder
+    it would write them in, without creating the output folder or a single
+    file: the export runs in a temporary directory, so the list, the warnings
+    and `--no-validate` are the ones a real run would produce.
+    """
     load_exporters()
     formats = [_parse_format(t) for t in targets]
 
@@ -1726,6 +1738,7 @@ def convert_cmd(
 
     base_out = output or Path.cwd() / "converted-skills"
     total = 0
+    files = 0
 
     for fmt in formats:
         exporter = get_exporter(fmt)
@@ -1733,6 +1746,21 @@ def convert_cmd(
         fmt_out = fmt_out / exporter.default_output_subdir
 
         for skill_dir in skill_dirs:
+            if dry_run:
+                plan = plan_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
+                total += 1
+                files += len(plan.files)
+                console.print(
+                    f"[cyan]would[/cyan] {escape(plan.skill_name)} {ARROW} "
+                    f"{fmt.value} ({escape(str(plan.output_dir))})"
+                )
+                for name in plan.files:
+                    # One name per line: a copy with references/ or a script
+                    # is several files, and a real run writes all of them.
+                    console.print(f"    [dim]{escape(name.as_posix())}[/dim]")
+                for w in plan.warnings:
+                    _print_warning(w)
+                continue
             result = convert_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
             total += 1
             console.print(
@@ -1742,6 +1770,14 @@ def convert_cmd(
             for w in result.warnings:
                 _print_warning(w)
 
+    if dry_run:
+        console.print(
+            f"\n[bold]Would write {files} file(s) in {total} skill(s)[/bold] "
+            f"{ARROW} {escape(str(base_out))}\n"
+            "[dim]Dry run: nothing written. Re-run without --dry-run to write "
+            "it.[/dim]"
+        )
+        return
     console.print(
         f"\n[bold]Converted {total} skill(s)[/bold] {ARROW} "
         f"{escape(str(base_out))}"

@@ -1,10 +1,14 @@
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
-from skill_bridge.converter import convert_skill
+from skill_bridge import converter
+from skill_bridge.cli import main
+from skill_bridge.converter import convert_skill, plan_skill
 from skill_bridge.models import AgentFormat
 from skill_bridge.parser import load_skill, parse_frontmatter
+from skill_bridge.provenance import MARKER_FILENAME
 from skill_bridge.validator import validate_skill
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "source-claude-code" / "code-review"
@@ -50,6 +54,83 @@ def test_convert_to_formats(fmt, tmp_path):
     assert "name: code-review" in text
     assert "description:" in text
     assert "# Code Review" in text
+
+
+def test_a_plan_lists_the_files_a_conversion_would_write(tmp_path):
+    out = tmp_path / "tgt"
+
+    plan = plan_skill(EXAMPLE, AgentFormat.HERMES, out)
+
+    assert plan.skill_name == "code-review"
+    assert plan.output_dir == out / "code-review"
+    assert Path("SKILL.md") in plan.files
+    # Names relative to the copy, so a reader can print them under its folder.
+    assert all(not name.is_absolute() for name in plan.files)
+
+
+def test_a_plan_writes_nothing_and_creates_no_output_folder(tmp_path):
+    out = tmp_path / "tgt"
+
+    plan_skill(EXAMPLE, AgentFormat.HERMES, out)
+
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_plan_lists_what_a_real_run_writes(tmp_path):
+    planned = plan_skill(EXAMPLE, AgentFormat.HERMES, tmp_path / "dry")
+    written = convert_skill(
+        EXAMPLE, AgentFormat.HERMES, tmp_path / "real", validate=False
+    )
+
+    real = sorted(
+        path.relative_to(written.output_dir)
+        for path in written.output_dir.rglob("*")
+        if path.is_file()
+    )
+    # The marker is the conversion's own bookkeeping, not the copy it exports.
+    assert planned.files == [name for name in real if name.name != MARKER_FILENAME]
+
+
+def test_a_plan_leaves_no_staging_directory_behind(tmp_path, monkeypatch):
+    holders: list[Path] = []
+    make_holder = converter.tempfile.mkdtemp
+
+    def record(*args, **kwargs):
+        holder = Path(make_holder(*args, **kwargs))
+        holders.append(holder)
+        return str(holder)
+
+    monkeypatch.setattr(converter.tempfile, "mkdtemp", record)
+
+    plan_skill(EXAMPLE, AgentFormat.HERMES, tmp_path / "tgt")
+
+    assert holders
+    assert not any(holder.exists() for holder in holders)
+
+
+def test_convert_dry_run_reports_the_files_without_writing(tmp_path):
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "convert",
+            str(EXAMPLE),
+            "--to",
+            "hermes",
+            "--output",
+            str(out),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "would" in result.output
+    assert "SKILL.md" in result.output
+    assert str(out / ".hermes" / "skills" / "code-review") in result.output
+    assert "Would write" in result.output
+    assert not out.exists()
 
 
 def test_hermes_adds_metadata(tmp_path):

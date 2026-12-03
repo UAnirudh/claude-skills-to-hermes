@@ -516,7 +516,7 @@ skill-bridge list-formats
 skill-bridge inspect <skill-dir>
 skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--schema]]
 skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
-skill-bridge convert <path> --to <format> [--to ...] [-o output]
+skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
@@ -529,6 +529,11 @@ skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge]
 skill-bridge batch <root> --all-agents | --to <format>
 skill-bridge paths <format> [--scope global|project|both]
 ```
+
+`convert --dry-run` lists the files each conversion would write, and the
+folder it would write them in, without creating either: the export runs in a
+temporary directory, so the list and the warnings are the ones a real run
+produces.
 
 ## What gets converted
 
