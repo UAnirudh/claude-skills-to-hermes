@@ -794,7 +794,7 @@ def reverse_convert(
     if protect_existing and not (same_root and source_format == target_format):
         # Every destination before any of them is written: converting until
         # the offending skill is reached would leave the ones before it done.
-        refusals = preflight_existing(skills, target_format, dst_root)
+        refusals = preflight_existing(skills, dst_root)
         if refusals:
             raise ExistingCopiesError(refusals)
 

@@ -18,6 +18,7 @@ from skill_bridge.provenance import (
     tree_hash,
     write_marker,
 )
+from skill_bridge.utils import slugify_name
 from skill_bridge.validator import validate_skill
 
 
@@ -200,20 +201,6 @@ def _existing_copy(path: Path) -> ExistingCopy | None:
     return ExistingCopy(path=path, generated=generated, edited=edited)
 
 
-class ExistingCopiesError(RuntimeError):
-    """A run over a tree would replace copies it may not overwrite.
-
-    Every destination is checked before any of them is written, so the copies
-    that would stop a one-at-a-time run are listed together and none of them
-    has been replaced. Each line is the message an ``ExistingCopyError``
-    carries for one copy.
-    """
-
-    def __init__(self, refusals: list[ExistingCopy]) -> None:
-        self.refusals = list(refusals)
-        super().__init__("\n".join(str(ExistingCopyError(r)) for r in self.refusals))
-
-
 class ExistingCopyError(RuntimeError):
     """A conversion would replace a copy it may not overwrite without --force.
 
@@ -232,6 +219,20 @@ class ExistingCopyError(RuntimeError):
         super().__init__(
             f"{what} is already at {existing.path}; pass --force to replace it"
         )
+
+
+class ExistingCopiesError(RuntimeError):
+    """A run over a tree would replace copies it may not overwrite.
+
+    Every destination is checked before any of them is written, so the copies
+    that would stop a one-at-a-time run are listed together and none of them
+    has been replaced. Each line is the message an ``ExistingCopyError``
+    carries for one copy.
+    """
+
+    def __init__(self, refusals: list[ExistingCopy]) -> None:
+        self.refusals = list(refusals)
+        super().__init__("\n".join(str(ExistingCopyError(r)) for r in self.refusals))
 
 
 @dataclass(frozen=True)
@@ -293,20 +294,21 @@ def plan_skill(
 
 def preflight_existing(
     skill_dirs: list[Path],
-    target_format: AgentFormat,
     output_root: Path,
 ) -> list[ExistingCopy]:
     """Every copy a run over ``skill_dirs`` would refuse to replace.
 
-    ``plan_skill`` checks one destination; a run over a tree asks this first,
-    so a copy it may not replace is found before any earlier skill has been
-    written and the rest are left unconverted. Each skill is planned without
-    validation, whose warnings a run prints only while converting it.
+    A run over a tree asks this before converting any skill, so a copy it may
+    not replace is found before an earlier skill has been written and the rest
+    are left unconverted. The destination is the one ``convert_skill`` renames
+    into place — ``output_root`` plus the exporter's name for the skill — so
+    checking a tree parses each SKILL.md instead of exporting every skill a
+    second time only to learn where it would land.
     """
     found: list[ExistingCopy] = []
     for skill_dir in skill_dirs:
-        plan = plan_skill(skill_dir, target_format, output_root, validate=False)
-        existing = plan.existing
+        name = slugify_name(load_skill(skill_dir).name)
+        existing = _existing_copy(output_root / name)
         if existing is not None and (not existing.generated or existing.edited):
             found.append(existing)
     return found
@@ -336,8 +338,8 @@ def convert_batch(
         # a refusal leaves the whole tree as it was rather than half done.
         refusals = [
             existing
-            for fmt, out in placements
-            for existing in preflight_existing(skills, fmt, out)
+            for _fmt, out in placements
+            for existing in preflight_existing(skills, out)
         ]
         if refusals:
             raise ExistingCopiesError(refusals)

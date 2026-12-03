@@ -1781,8 +1781,8 @@ def convert_cmd(
         # converted and every skill after it untouched.
         refusals = [
             existing
-            for fmt, fmt_out in placements
-            for existing in preflight_existing(skill_dirs, fmt, fmt_out)
+            for _fmt, fmt_out in placements
+            for existing in preflight_existing(skill_dirs, fmt_out)
         ]
         if refusals:
             _print_refusals(ExistingCopiesError(refusals))

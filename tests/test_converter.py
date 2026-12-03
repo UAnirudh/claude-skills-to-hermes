@@ -5,7 +5,8 @@ from click.testing import CliRunner
 
 from skill_bridge import converter
 from skill_bridge.cli import main
-from skill_bridge.converter import convert_skill, plan_skill
+from skill_bridge.converter import convert_skill, plan_skill, preflight_existing
+from skill_bridge.formats.base import all_exporters, load_exporters
 from skill_bridge.models import AgentFormat
 from skill_bridge.parser import load_skill, parse_frontmatter
 from skill_bridge.provenance import MARKER_FILENAME
@@ -265,6 +266,34 @@ def test_convert_force_replaces_a_copy_edited_by_hand(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "# mine too" not in skill_md.read_text(encoding="utf-8")
+
+
+def test_preflight_checks_the_destination_without_exporting(tmp_path, monkeypatch):
+    load_exporters()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("preflight exported a skill")
+
+    for exporter in all_exporters():
+        monkeypatch.setattr(exporter, "export", refuse)
+
+    assert preflight_existing([EXAMPLE], tmp_path / "out") == []
+
+
+def test_preflight_finds_what_every_exporter_would_replace(tmp_path):
+    load_exporters()
+    for exporter in all_exporters():
+        fmt = exporter.format_id
+        out = tmp_path / fmt.value
+        written = convert_skill(EXAMPLE, fmt, out, validate=False)
+        skill_md = written.output_dir / "SKILL.md"
+        skill_md.write_text(
+            skill_md.read_text(encoding="utf-8") + "\n# mine\n", encoding="utf-8"
+        )
+
+        refusals = preflight_existing([EXAMPLE], out)
+
+        assert [existing.path for existing in refusals] == [written.output_dir]
 
 
 def test_convert_force_says_it_replaced_a_hand_written_skill(tmp_path):
