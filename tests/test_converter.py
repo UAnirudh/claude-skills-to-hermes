@@ -454,6 +454,75 @@ def test_batch_force_replaces_a_hand_written_skill(tmp_path):
     assert "# Mine" not in text
 
 
+def test_reverse_checks_every_destination_before_writing_any(tmp_path):
+    src = tmp_path / "hermes"
+    for name in ("early", "late"):
+        skill = src / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: A skill called {name}.\n---\n\n"
+            f"# {name}\n",
+            encoding="utf-8",
+        )
+    tgt = tmp_path / "claude"
+    late = tgt / "late"
+    late.mkdir(parents=True)
+    (late / "SKILL.md").write_text(
+        "---\nname: late\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(src),
+            "--to-path",
+            str(tgt),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    # Refused before writing: the skill that sorts first is not converted.
+    assert not (tgt / "early").exists()
+    assert "# Mine" in (late / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_batch_checks_every_destination_before_writing_any(tmp_path):
+    src = tmp_path / "src"
+    for name in ("early", "late"):
+        skill = src / name
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: A skill called {name}.\n---\n\n"
+            f"# {name}\n",
+            encoding="utf-8",
+        )
+    out = tmp_path / "out"
+    late = out / "hermes" / ".hermes" / "skills" / "late"
+    late.mkdir(parents=True)
+    (late / "SKILL.md").write_text(
+        "---\nname: late\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main, ["batch", str(src), "--to", "hermes", "-o", str(out)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "--force" in result.output
+    # Refused before writing: the skill that sorts first is not converted.
+    assert not (out / "hermes" / ".hermes" / "skills" / "early").exists()
+    assert "# Mine" in (late / "SKILL.md").read_text(encoding="utf-8")
+
+
 def test_hermes_adds_metadata(tmp_path):
     out = tmp_path / "hermes"
     result = convert_skill(EXAMPLE, AgentFormat.HERMES, out)

@@ -191,6 +191,20 @@ def _existing_copy(path: Path) -> ExistingCopy | None:
     return ExistingCopy(path=path, generated=generated, edited=edited)
 
 
+class ExistingCopiesError(RuntimeError):
+    """A run over a tree would replace copies it may not overwrite.
+
+    Every destination is checked before any of them is written, so the copies
+    that would stop a one-at-a-time run are listed together and none of them
+    has been replaced. Each line is the message an ``ExistingCopyError``
+    carries for one copy.
+    """
+
+    def __init__(self, refusals: list[ExistingCopy]) -> None:
+        self.refusals = list(refusals)
+        super().__init__("\n".join(str(ExistingCopyError(r)) for r in self.refusals))
+
+
 class ExistingCopyError(RuntimeError):
     """A conversion would replace a copy it may not overwrite without --force.
 
@@ -303,12 +317,25 @@ def convert_batch(
     if not skills:
         raise FileNotFoundError(f"No skills found under {source_root}")
 
-    results: list[ConversionResult] = []
     base = output_base or Path.cwd() / "converted-skills"
+    placements = [
+        (fmt, base / fmt.value / get_exporter(fmt).default_output_subdir)
+        for fmt in target_formats
+    ]
+    if protect_existing:
+        # Every destination of every format before any of them is written, so
+        # a refusal leaves the whole tree as it was rather than half done.
+        refusals = [
+            existing
+            for fmt, out in placements
+            for existing in preflight_existing(skills, fmt, out)
+        ]
+        if refusals:
+            raise ExistingCopiesError(refusals)
 
-    for skill_dir in skills:
-        for fmt in target_formats:
-            out = base / fmt.value / get_exporter(fmt).default_output_subdir
+    results: list[ConversionResult] = []
+    for fmt, out in placements:
+        for skill_dir in skills:
             results.append(
                 convert_skill(
                     skill_dir,

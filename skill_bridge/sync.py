@@ -14,7 +14,12 @@ from skill_bridge.agent_paths import detect_installed_agents, resolve_skill_path
 from skill_bridge.cache import expected_files
 from skill_bridge.config import BridgeConfig, SkillLocation, SyncProfile, load_config
 from skill_bridge.conflicts import conflict_files, describe_conflicts
-from skill_bridge.converter import convert_skill, sweep_stale_holders
+from skill_bridge.converter import (
+    ExistingCopiesError,
+    convert_skill,
+    preflight_existing,
+    sweep_stale_holders,
+)
 from skill_bridge.formats.base import load_exporters
 from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
 from skill_bridge.merge import merge_trees
@@ -770,7 +775,9 @@ def reverse_convert(
 
     ``protect_existing`` refuses instead of replacing a destination copy
     skill-bridge did not write, or that somebody edited since
-    (``ExistingCopyError``), rather than silently overwriting it.
+    (``ExistingCopiesError``), rather than silently overwriting it, and every
+    destination is checked before any of them is written: a refusal leaves the
+    target tree exactly as it was.
     """
     src_root = resolve_skill_path(source_format, scope=scope, project=project, override=source_path)
     dst_root = resolve_skill_path(target_format, scope=scope, project=project, override=target_path)
@@ -783,6 +790,13 @@ def reverse_convert(
         raise FileNotFoundError(f"No skills found in {src_root}")
 
     same_root = os.path.realpath(src_root) == os.path.realpath(dst_root)
+
+    if protect_existing and not (same_root and source_format == target_format):
+        # Every destination before any of them is written: converting until
+        # the offending skill is reached would leave the ones before it done.
+        refusals = preflight_existing(skills, target_format, dst_root)
+        if refusals:
+            raise ExistingCopiesError(refusals)
 
     results: list[ConversionResult] = []
     for skill_dir in skills:

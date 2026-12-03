@@ -37,6 +37,7 @@ from skill_bridge.config import (
     update_auto_import_config,
 )
 from skill_bridge.converter import (
+    ExistingCopiesError,
     ExistingCopyError,
     convert_batch,
     convert_skill,
@@ -110,6 +111,12 @@ def _print_warning(message: str) -> None:
     level the warning came with shows.
     """
     console.print(f"  {WARN} {escape(message)}")
+
+
+def _print_refusals(exc: ExistingCopyError | ExistingCopiesError) -> None:
+    """Print every copy a run may not replace, one red line each."""
+    for line in str(exc).splitlines():
+        console.print(f"[red]{escape(line)}[/red]")
 
 
 def _print_results(
@@ -1776,9 +1783,7 @@ def convert_cmd(
             for existing in preflight_existing(skill_dirs, fmt, fmt_out)
         ]
         if refusals:
-            for existing in refusals:
-                refused = ExistingCopyError(existing)
-                console.print(f"[red]{escape(str(refused))}[/red]")
+            _print_refusals(ExistingCopiesError(refusals))
             raise SystemExit(1)
 
     total = 0
@@ -1932,8 +1937,8 @@ def reverse_cmd(
                 validate=not no_validate,
                 protect_existing=not force,
             )
-    except ExistingCopyError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+    except (ExistingCopyError, ExistingCopiesError) as exc:
+        _print_refusals(exc)
         raise SystemExit(1) from exc
 
     _print_results(results)
@@ -2272,8 +2277,8 @@ def batch_cmd(
         results = convert_batch(
             source_root, formats, output, protect_existing=not force
         )
-    except ExistingCopyError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
+    except (ExistingCopyError, ExistingCopiesError) as exc:
+        _print_refusals(exc)
         raise SystemExit(1) from exc
     _print_results(results)
     console.print(f"\n[bold]Done:[/bold] {len(results)} conversions")
