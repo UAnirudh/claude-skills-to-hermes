@@ -109,6 +109,84 @@ def test_a_plan_leaves_no_staging_directory_behind(tmp_path, monkeypatch):
     assert not any(holder.exists() for holder in holders)
 
 
+def test_a_plan_says_when_a_copy_is_already_there(tmp_path):
+    out = tmp_path / "tgt"
+    convert_skill(EXAMPLE, AgentFormat.HERMES, out, validate=False)
+
+    plan = plan_skill(EXAMPLE, AgentFormat.HERMES, out)
+
+    assert plan.existing is not None
+    assert plan.existing.path == plan.output_dir
+    # Ours, untouched since it was converted: a plain refresh.
+    assert plan.existing.generated
+    assert not plan.existing.edited
+
+
+def test_a_plan_sees_a_copy_edited_by_hand(tmp_path):
+    out = tmp_path / "tgt"
+    written = convert_skill(EXAMPLE, AgentFormat.HERMES, out, validate=False)
+    skill_md = written.output_dir / "SKILL.md"
+    skill_md.write_text(
+        skill_md.read_text(encoding="utf-8") + "\n# mine\n", encoding="utf-8"
+    )
+
+    plan = plan_skill(EXAMPLE, AgentFormat.HERMES, out)
+
+    assert plan.existing is not None
+    assert plan.existing.generated
+    assert plan.existing.edited
+
+
+def test_a_plan_sees_a_hand_written_skill_in_the_way(tmp_path):
+    out = tmp_path / "tgt"
+    hand = out / "code-review"
+    hand.mkdir(parents=True)
+    (hand / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    plan = plan_skill(EXAMPLE, AgentFormat.HERMES, out)
+
+    assert plan.existing is not None
+    assert not plan.existing.generated
+    assert not plan.existing.edited
+
+
+def test_a_plan_with_nothing_there_replaces_nothing(tmp_path):
+    plan = plan_skill(EXAMPLE, AgentFormat.HERMES, tmp_path / "tgt")
+
+    assert plan.existing is None
+
+
+def test_convert_dry_run_says_it_would_replace_a_hand_edited_copy(tmp_path):
+    out = tmp_path / "out"
+    args = ["convert", str(EXAMPLE), "--to", "hermes", "--output", str(out)]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    skill_md = out / ".hermes" / "skills" / "code-review" / "SKILL.md"
+    edited = skill_md.read_text(encoding="utf-8") + "\n# edited by hand\n"
+    skill_md.write_text(edited, encoding="utf-8")
+
+    result = CliRunner().invoke(main, [*args, "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "edited by hand" in result.output
+    # Said, not done: the copy still holds the edit afterwards.
+    assert skill_md.read_text(encoding="utf-8") == edited
+
+
+def test_convert_dry_run_says_a_plain_refresh_would_replace_the_copy(tmp_path):
+    out = tmp_path / "out"
+    args = ["convert", str(EXAMPLE), "--to", "hermes", "--output", str(out)]
+    assert CliRunner().invoke(main, args).exit_code == 0
+
+    result = CliRunner().invoke(main, [*args, "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "replaces the copy converted there" in result.output
+    assert "hand-written" not in result.output
+
+
 def test_convert_dry_run_reports_the_files_without_writing(tmp_path):
     out = tmp_path / "out"
 

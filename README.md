@@ -533,7 +533,9 @@ skill-bridge paths <format> [--scope global|project|both]
 `convert --dry-run` lists the files each conversion would write, and the
 folder it would write them in, without creating either: the export runs in a
 temporary directory, so the list and the warnings are the ones a real run
-produces.
+produces. When a copy is already where a conversion would land, it says so,
+and warns when that copy is hand-written or was edited by hand since it was
+converted, since a run replaces it either way.
 
 ## What gets converted
 

@@ -12,7 +12,12 @@ from pathlib import Path
 from skill_bridge.formats.base import get_exporter, load_exporters
 from skill_bridge.models import AgentFormat, ConversionResult, SkillBundle
 from skill_bridge.parser import find_skills, load_skill
-from skill_bridge.provenance import tree_hash, write_marker
+from skill_bridge.provenance import (
+    is_bridge_generated,
+    read_marker,
+    tree_hash,
+    write_marker,
+)
 from skill_bridge.validator import validate_skill
 
 
@@ -149,6 +154,35 @@ def convert_skill(
 
 
 @dataclass(frozen=True)
+class ExistingCopy:
+    """A copy already where a conversion would land.
+
+    ``generated`` says skill-bridge wrote it, which is the only kind a run
+    may replace freely; ``edited`` says its contents are no longer what its
+    own marker recorded, so a run would throw away somebody's work.
+    """
+
+    path: Path
+    generated: bool
+    edited: bool
+
+
+def _existing_copy(path: Path) -> ExistingCopy | None:
+    """The copy already at ``path``, if there is one, and what a run risks."""
+    if not (path.exists() or path.is_symlink()):
+        return None
+    generated = is_bridge_generated(path)
+    recorded = read_marker(path).get("output-sha")
+    edited = False
+    if generated and recorded:
+        try:
+            edited = tree_hash(path) != recorded
+        except OSError:
+            edited = True  # unreadable: not ours to overwrite blind
+    return ExistingCopy(path=path, generated=generated, edited=edited)
+
+
+@dataclass(frozen=True)
 class ConversionPlan:
     """What ``convert_skill`` would write, listed without writing any of it."""
 
@@ -159,6 +193,8 @@ class ConversionPlan:
     #: Files the exporter would write, relative to ``output_dir``, in order.
     files: list[Path]
     warnings: list[str] = field(default_factory=list)
+    #: The copy already there, which a run would replace, if any.
+    existing: ExistingCopy | None = None
 
 
 def plan_skill(
@@ -199,6 +235,7 @@ def plan_skill(
         output_dir=output_dir,
         files=files,
         warnings=warnings + result.warnings,
+        existing=_existing_copy(output_dir),
     )
 
 

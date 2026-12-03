@@ -1721,7 +1721,9 @@ def convert_cmd(
     `--dry-run` lists the files each conversion would write, and the folder
     it would write them in, without creating the output folder or a single
     file: the export runs in a temporary directory, so the list, the warnings
-    and `--no-validate` are the ones a real run would produce.
+    and `--no-validate` are the ones a real run would produce. It also says
+    when a copy is already where one would land, and warns when that copy is
+    hand-written or was edited by hand, because a run replaces it.
     """
     load_exporters()
     formats = [_parse_format(t) for t in targets]
@@ -1754,6 +1756,22 @@ def convert_cmd(
                     f"[cyan]would[/cyan] {escape(plan.skill_name)} {ARROW} "
                     f"{fmt.value} ({escape(str(plan.output_dir))})"
                 )
+                existing = plan.existing
+                if existing is not None:
+                    if not existing.generated:
+                        _print_warning(
+                            "a hand-written skill is already there; "
+                            "converting replaces it"
+                        )
+                    elif existing.edited:
+                        _print_warning(
+                            "the copy there was edited by hand; converting "
+                            "replaces those edits"
+                        )
+                    else:
+                        console.print(
+                            "    [dim]replaces the copy converted there[/dim]"
+                        )
                 for name in plan.files:
                     # One name per line: a copy with references/ or a script
                     # is several files, and a real run writes all of them.
