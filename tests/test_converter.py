@@ -593,6 +593,130 @@ def test_batch_checks_every_destination_before_writing_any(tmp_path):
     assert "# Mine" in (late / "SKILL.md").read_text(encoding="utf-8")
 
 
+def test_reverse_dry_run_reports_the_files_without_writing(tmp_path):
+    src = tmp_path / "hermes" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    tgt = tmp_path / "claude"
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(tmp_path / "hermes"),
+            "--to-path",
+            str(tgt),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "would" in result.output
+    assert "SKILL.md" in result.output
+    assert str(tgt / "code-review") in result.output
+    assert "Would write" in result.output
+    assert not tgt.exists()
+
+
+def test_reverse_dry_run_names_the_copy_a_run_would_refuse(tmp_path):
+    src = tmp_path / "hermes" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    tgt = tmp_path / "claude"
+    hand = tgt / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(tmp_path / "hermes"),
+            "--to-path",
+            str(tgt),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "hand-written" in result.output
+    assert "--force" in result.output
+    # Said, not done: the hand-written skill is still the one there.
+    assert "# Mine" in mine.read_text(encoding="utf-8")
+
+
+def test_batch_dry_run_reports_the_files_without_writing(tmp_path):
+    src = tmp_path / "src" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        main,
+        ["batch", str(tmp_path / "src"), "--to", "hermes", "-o", str(out), "--dry-run"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "would" in result.output
+    assert "SKILL.md" in result.output
+    # The console folds a long path across lines; the path itself is whole.
+    printed = "".join(result.output.split())
+    assert str(out / "hermes" / ".hermes" / "skills" / "code-review") in printed
+    assert "Would write" in result.output
+    assert not out.exists()
+
+
+def test_batch_dry_run_names_the_copy_a_run_would_refuse(tmp_path):
+    src = tmp_path / "src" / "code-review"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Source.\n---\n\n# Source\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    hand = out / "hermes" / ".hermes" / "skills" / "code-review"
+    hand.mkdir(parents=True)
+    mine = hand / "SKILL.md"
+    mine.write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        ["batch", str(tmp_path / "src"), "--to", "hermes", "-o", str(out), "--dry-run"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "hand-written" in result.output
+    assert "--force" in result.output
+    # Said, not done: the hand-written skill is still the one there.
+    assert "# Mine" in mine.read_text(encoding="utf-8")
+
+
 def test_hermes_adds_metadata(tmp_path):
     out = tmp_path / "hermes"
     result = convert_skill(EXAMPLE, AgentFormat.HERMES, out)

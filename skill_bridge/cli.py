@@ -37,10 +37,12 @@ from skill_bridge.config import (
     update_auto_import_config,
 )
 from skill_bridge.converter import (
+    ConversionPlan,
     ExistingCopiesError,
     ExistingCopyError,
     convert_batch,
     convert_skill,
+    plan_batch,
     plan_skill,
     preflight_existing,
 )
@@ -73,6 +75,7 @@ from skill_bridge.prune import RemovalPlan, RemovalItem, apply_removals, plan_re
 from skill_bridge.remote import RemoteError, checkout
 from skill_bridge.sync import (
     newest_copy,
+    plan_reverse,
     prefer_harness,
     reverse_convert,
     run_prune,
@@ -141,6 +144,57 @@ def _print_results(
                 console.print(f"    [yellow]replaced {escape(r.replaced)}[/yellow]")
         for w in r.warnings:
             _print_warning(w)
+
+
+def _print_plan(plan: ConversionPlan, *, force: bool) -> int:
+    """Say one planned conversion the way a dry run reports it; count its files.
+
+    A copy already where the conversion would land is named with what a real
+    run would do to it: refresh it, or need --force because it is somebody's
+    work. That is the refusal a run gives, shown before anything is written.
+    """
+    console.print(
+        f"[cyan]would[/cyan] {escape(plan.skill_name)} {ARROW} "
+        f"{plan.target_format.value} ({escape(str(plan.output_dir))})"
+    )
+    existing = plan.existing
+    if existing is not None:
+        if not existing.generated:
+            _print_warning(
+                "a hand-written skill is already there; "
+                + (
+                    "converting replaces it (--force)"
+                    if force
+                    else "converting needs --force to replace it"
+                )
+            )
+        elif existing.edited:
+            _print_warning(
+                "the copy there was edited by hand; "
+                + (
+                    "converting replaces those edits (--force)"
+                    if force
+                    else "converting needs --force to replace those edits"
+                )
+            )
+        else:
+            console.print("    [dim]replaces the copy converted there[/dim]")
+    for name in plan.files:
+        # One name per line: a copy with references/ or a script is several
+        # files, and a real run writes all of them.
+        console.print(f"    [dim]{escape(name.as_posix())}[/dim]")
+    for w in plan.warnings:
+        _print_warning(w)
+    return len(plan.files)
+
+
+def _print_dry_run(plans: list[ConversionPlan], *, force: bool) -> None:
+    """List planned copies and stop, the way `convert --dry-run` does."""
+    files = sum(_print_plan(plan, force=force) for plan in plans)
+    console.print(
+        f"\n[bold]Would write {files} file(s) in {len(plans)} skill(s)[/bold]\n"
+        "[dim]Dry run: nothing written. Re-run without --dry-run to write it.[/dim]"
+    )
 
 
 def _print_removals(
@@ -1796,42 +1850,7 @@ def convert_cmd(
             if dry_run:
                 plan = plan_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
                 total += 1
-                files += len(plan.files)
-                console.print(
-                    f"[cyan]would[/cyan] {escape(plan.skill_name)} {ARROW} "
-                    f"{fmt.value} ({escape(str(plan.output_dir))})"
-                )
-                existing = plan.existing
-                if existing is not None:
-                    if not existing.generated:
-                        _print_warning(
-                            "a hand-written skill is already there; "
-                            + (
-                                "converting replaces it (--force)"
-                                if force
-                                else "converting needs --force to replace it"
-                            )
-                        )
-                    elif existing.edited:
-                        _print_warning(
-                            "the copy there was edited by hand; "
-                            + (
-                                "converting replaces those edits (--force)"
-                                if force
-                                else "converting needs --force to replace "
-                                "those edits"
-                            )
-                        )
-                    else:
-                        console.print(
-                            "    [dim]replaces the copy converted there[/dim]"
-                        )
-                for name in plan.files:
-                    # One name per line: a copy with references/ or a script
-                    # is several files, and a real run writes all of them.
-                    console.print(f"    [dim]{escape(name.as_posix())}[/dim]")
-                for w in plan.warnings:
-                    _print_warning(w)
+                files += _print_plan(plan, force=force)
                 continue
             try:
                 result = convert_skill(
@@ -1877,6 +1896,11 @@ def convert_cmd(
 @click.option("--skill", "skill_name", default=None, help="Convert a single skill by directory name")
 @click.option("--no-validate", is_flag=True)
 @click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Report what each conversion would write, change nothing",
+)
+@click.option(
     "--force",
     is_flag=True,
     help="Replace a hand-written skill or a copy edited by hand",
@@ -1889,6 +1913,7 @@ def reverse_cmd(
     scope: str,
     skill_name: str | None,
     no_validate: bool,
+    dry_run: bool,
     force: bool,
 ) -> None:
     """Reverse-convert skills between agent install directories.
@@ -1902,6 +1927,10 @@ def reverse_cmd(
     A hand-written skill, or a copy whose edits are somebody's work, is not
     replaced: the run stops with exit code 1 and leaves that copy exactly as
     it is. `--force` is the deliberate way to replace it anyway.
+
+    `--dry-run` lists the files each conversion would write, and the folder it
+    would write them in, without writing anything; a copy a run would refuse
+    is named with the `--force` that would replace it.
     """
     src_fmt = _parse_format(source_format)
     tgt_fmt = _parse_format(target_format)
@@ -1916,15 +1945,34 @@ def reverse_cmd(
         f"[bold]Target[/bold] ({tgt_fmt.value}): {escape(str(tgt_root))}"
     )
 
+    one_skill: Path | None = None
+    if skill_name:
+        one_skill = src_root / skill_name
+        if not (one_skill / "SKILL.md").is_file():
+            console.print(f"[red]Skill not found: {escape(str(one_skill))}[/red]")
+            raise SystemExit(1)
+
+    if dry_run:
+        plans = (
+            [plan_skill(one_skill, tgt_fmt, tgt_root, validate=not no_validate)]
+            if one_skill is not None
+            else plan_reverse(
+                src_fmt,
+                tgt_fmt,
+                source_path=from_path,
+                target_path=to_path,
+                scope=scope,
+                validate=not no_validate,
+            )
+        )
+        _print_dry_run(plans, force=force)
+        return
+
     try:
-        if skill_name:
-            skill_dir = src_root / skill_name
-            if not (skill_dir / "SKILL.md").is_file():
-                console.print(f"[red]Skill not found: {escape(str(skill_dir))}[/red]")
-                raise SystemExit(1)
+        if one_skill is not None:
             results = [
                 convert_skill(
-                    skill_dir,
+                    one_skill,
                     tgt_fmt,
                     tgt_root,
                     validate=not no_validate,
@@ -2251,6 +2299,11 @@ def watch_cmd(
 @click.option("--to", "targets", multiple=True, help="Target format(s) when not using --all-agents")
 @click.option("-o", "--output", type=click.Path(file_okay=False, path_type=Path), default=None)
 @click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Report what each conversion would write, change nothing",
+)
+@click.option(
     "--force",
     is_flag=True,
     help="Replace hand-written skills or copies edited by hand",
@@ -2260,6 +2313,7 @@ def batch_cmd(
     all_agents: bool,
     targets: tuple[str, ...],
     output: Path | None,
+    dry_run: bool,
     force: bool,
 ) -> None:
     """Batch-convert every skill under a directory tree.
@@ -2267,6 +2321,10 @@ def batch_cmd(
     A hand-written skill, or a copy whose edits are somebody's work, is not
     replaced: the run stops with exit code 1 and leaves that skill exactly as
     it is. `--force` is the deliberate way to replace it anyway.
+
+    `--dry-run` lists what each conversion would write, and the folder it would
+    write it in, without writing anything; a copy a run would refuse is named
+    with the `--force` that would replace it.
     """
     load_exporters()
     if all_agents:
@@ -2276,6 +2334,10 @@ def batch_cmd(
     else:
         console.print("[red]Specify --all-agents or one or more --to formats[/red]")
         raise SystemExit(1)
+
+    if dry_run:
+        _print_dry_run(plan_batch(source_root, formats, output), force=force)
+        return
 
     try:
         results = convert_batch(

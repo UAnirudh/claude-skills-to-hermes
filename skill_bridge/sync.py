@@ -15,8 +15,10 @@ from skill_bridge.cache import expected_files
 from skill_bridge.config import BridgeConfig, SkillLocation, SyncProfile, load_config
 from skill_bridge.conflicts import conflict_files, describe_conflicts
 from skill_bridge.converter import (
+    ConversionPlan,
     ExistingCopiesError,
     convert_skill,
+    plan_skill,
     preflight_existing,
     sweep_stale_holders,
 )
@@ -757,6 +759,67 @@ def collect_source_skills(
     ]
 
 
+def _reverse_destinations(
+    source_format: AgentFormat,
+    target_format: AgentFormat,
+    *,
+    source_path: Path | None,
+    target_path: Path | None,
+    scope: str,
+    project: Path | None,
+) -> tuple[Path, list[Path], bool]:
+    """The target root, the skills to convert, and whether that converts nothing.
+
+    One harness into itself writes every skill over the copy it was read from,
+    so that pair is a no-op rather than a tree of replacements.
+    """
+    src_root = resolve_skill_path(
+        source_format, scope=scope, project=project, override=source_path
+    )
+    dst_root = resolve_skill_path(
+        target_format, scope=scope, project=project, override=target_path
+    )
+    if not src_root.is_dir():
+        raise FileNotFoundError(f"Source skills directory not found: {src_root}")
+    skills = find_skills(src_root)
+    if not skills:
+        raise FileNotFoundError(f"No skills found in {src_root}")
+    same_root = os.path.realpath(src_root) == os.path.realpath(dst_root)
+    return dst_root, skills, same_root and source_format == target_format
+
+
+def plan_reverse(
+    source_format: AgentFormat,
+    target_format: AgentFormat,
+    *,
+    source_path: Path | None = None,
+    target_path: Path | None = None,
+    scope: str = "global",
+    project: Path | None = None,
+    validate: bool = True,
+) -> list[ConversionPlan]:
+    """List every copy ``reverse_convert`` would write, touching nothing.
+
+    The destinations are the ones the run uses, so each plan carries the copy
+    already in the way: a dry run names the copy a real run would refuse
+    before anything is written, and the warnings are the ones it would print.
+    """
+    dst_root, skills, noop = _reverse_destinations(
+        source_format,
+        target_format,
+        source_path=source_path,
+        target_path=target_path,
+        scope=scope,
+        project=project,
+    )
+    if noop:
+        return []
+    return [
+        plan_skill(skill_dir, target_format, dst_root, validate=validate)
+        for skill_dir in skills
+    ]
+
+
 def reverse_convert(
     source_format: AgentFormat,
     target_format: AgentFormat,
@@ -777,41 +840,37 @@ def reverse_convert(
     skill-bridge did not write, or that somebody edited since
     (``ExistingCopiesError``), rather than silently overwriting it, and every
     destination is checked before any of them is written: a refusal leaves the
-    target tree exactly as it was.
+    target tree exactly as it was. `plan_reverse` lists the same destinations
+    without writing to any of them.
     """
-    src_root = resolve_skill_path(source_format, scope=scope, project=project, override=source_path)
-    dst_root = resolve_skill_path(target_format, scope=scope, project=project, override=target_path)
+    dst_root, skills, noop = _reverse_destinations(
+        source_format,
+        target_format,
+        source_path=source_path,
+        target_path=target_path,
+        scope=scope,
+        project=project,
+    )
+    if noop:
+        return []
 
-    if not src_root.is_dir():
-        raise FileNotFoundError(f"Source skills directory not found: {src_root}")
-
-    skills = find_skills(src_root)
-    if not skills:
-        raise FileNotFoundError(f"No skills found in {src_root}")
-
-    same_root = os.path.realpath(src_root) == os.path.realpath(dst_root)
-
-    if protect_existing and not (same_root and source_format == target_format):
+    if protect_existing:
         # Every destination before any of them is written: converting until
         # the offending skill is reached would leave the ones before it done.
         refusals = preflight_existing(skills, dst_root)
         if refusals:
             raise ExistingCopiesError(refusals)
 
-    results: list[ConversionResult] = []
-    for skill_dir in skills:
-        if same_root and source_format == target_format:
-            continue
-        results.append(
-            convert_skill(
-                skill_dir,
-                target_format,
-                dst_root,
-                validate=validate,
-                protect_existing=protect_existing,
-            )
+    return [
+        convert_skill(
+            skill_dir,
+            target_format,
+            dst_root,
+            validate=validate,
+            protect_existing=protect_existing,
         )
-    return results
+        for skill_dir in skills
+    ]
 
 
 def _write_targets(

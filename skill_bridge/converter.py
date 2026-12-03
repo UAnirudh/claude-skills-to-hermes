@@ -314,6 +314,45 @@ def preflight_existing(
     return found
 
 
+def _batch_destinations(
+    source_root: Path,
+    target_formats: list[AgentFormat],
+    output_base: Path | None,
+) -> tuple[list[Path], list[tuple[AgentFormat, Path]]]:
+    """The tree's skills, and where each target format would write them."""
+    load_exporters()
+    skills = find_skills(source_root)
+    if not skills:
+        raise FileNotFoundError(f"No skills found under {source_root}")
+    base = output_base or Path.cwd() / "converted-skills"
+    placements = [
+        (fmt, base / fmt.value / get_exporter(fmt).default_output_subdir)
+        for fmt in target_formats
+    ]
+    return skills, placements
+
+
+def plan_batch(
+    source_root: Path,
+    target_formats: list[AgentFormat],
+    output_base: Path | None = None,
+    *,
+    validate: bool = True,
+) -> list[ConversionPlan]:
+    """List every copy ``convert_batch`` would write, touching nothing.
+
+    The destinations are the ones the run uses, so each plan carries the copy
+    already in the way: a dry run names the copy a real run would refuse
+    instead of converting the tree only to say so.
+    """
+    skills, placements = _batch_destinations(source_root, target_formats, output_base)
+    return [
+        plan_skill(skill_dir, fmt, out, validate=validate)
+        for fmt, out in placements
+        for skill_dir in skills
+    ]
+
+
 def convert_batch(
     source_root: Path,
     target_formats: list[AgentFormat],
@@ -323,16 +362,9 @@ def convert_batch(
     protect_existing: bool = False,
 ) -> list[ConversionResult]:
     """Convert a whole tree; ``protect_existing`` refuses rather than replaces."""
-    load_exporters()
-    skills = find_skills(source_root)
-    if not skills:
-        raise FileNotFoundError(f"No skills found under {source_root}")
-
-    base = output_base or Path.cwd() / "converted-skills"
-    placements = [
-        (fmt, base / fmt.value / get_exporter(fmt).default_output_subdir)
-        for fmt in target_formats
-    ]
+    skills, placements = _batch_destinations(
+        source_root, target_formats, output_base
+    )
     if protect_existing:
         # Every destination of every format before any of them is written, so
         # a refusal leaves the whole tree as it was rather than half done.

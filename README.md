@@ -517,7 +517,7 @@ skill-bridge inspect <skill-dir>
 skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--schema]]
 skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
 skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
-skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--force]
+skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--dry-run] [--force]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
@@ -526,7 +526,7 @@ skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
 skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge]
-skill-bridge batch <root> --all-agents | --to <format> [--force]
+skill-bridge batch <root> --all-agents | --to <format> [--dry-run] [--force]
 skill-bridge paths <format> [--scope global|project|both]
 ```
 
@@ -535,7 +535,9 @@ folder it would write them in, without creating either: the export runs in a
 temporary directory, so the list and the warnings are the ones a real run
 produces. When a copy is already where a conversion would land, it says so,
 and warns when that copy is hand-written or was edited by hand since it was
-converted, which a run needs `--force` to replace.
+converted, which a run needs `--force` to replace. `reverse --dry-run` and
+`batch --dry-run` report the same list for their own destinations, so the copy
+a real run would refuse is named before anything is written.
 
 A run replaces a copy already there only when Skill Bridge wrote it itself and
 nobody edited it since — a refresh. A hand-written skill, or a copy whose
