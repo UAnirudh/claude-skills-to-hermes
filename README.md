@@ -390,11 +390,14 @@ covers it, and the others say which profile already checked it. `--strict` and
 null, a `profiles` list of per-profile counts, and every finding tagged with
 the profile it belongs to.
 `skill-bridge annotate` turns that report into GitHub annotations: it runs the
-same check itself, or reads a document from `--report FILE` (`-` for stdin),
-and prints one `::error` (drift a command can fix) or `::warning` (edited or
-lossy, which `--fix` must not touch) per file, at the line that differs. It is
-part of the package, so a project that installs from pip needs no script of
-ours:
+same check itself, or reads a document from `--report FILE` (`-` for stdin) —
+a `doctor --json` one, or a `lint`/`validate --json` one — and prints one
+`::error` (drift a command can fix) or `::warning` (edited or lossy, which
+`--fix` must not touch) per file, at the line that differs. A check document's
+own `level` and `message` are used as they are, since they are already about
+one rule in one copy: `lossy` is a warning, exactly as `doctor` reports a field
+a harness cannot express. It is part of the package, so a project that installs
+from pip needs no script of ours:
 
 ```yaml
       - name: Annotate drifted skills
@@ -584,7 +587,10 @@ names the copy, the file and the line of the field it is about, so a CI job can
 annotate the diff where the problem is (`counts` totals them by level).
 `--schema` prints the JSON Schema of that document and needs no skill to read;
 the document starts with `report-version`, and the schema is what that number
-refers to. Within a version the shape only grows optional fields.
+refers to. `failed` is the run's verdict, which the exit code repeats: a copy
+that is invalid, plus one that is only lossy when `--fail-on-lossy` makes that
+a failure, so a job reading the document and one reading the exit code agree.
+Within a version the shape only grows optional fields.
 
 Source detection is just as broad: skills are attributed to a harness by any of
 its install layouts, including the user-level ones (`~/.config/devin/skills`,

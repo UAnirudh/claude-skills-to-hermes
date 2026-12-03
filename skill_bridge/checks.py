@@ -112,7 +112,12 @@ def document(
     failed: int,
     findings: list[dict[str, object]],
 ) -> dict[str, object]:
-    """The whole machine-readable report for one run."""
+    """The whole machine-readable report for one run.
+
+    ``failed`` is the run's verdict, which the exit code repeats: a copy that
+    failed the check, so a job reading the document and one reading the exit
+    code agree even when `--fail-on-lossy` makes a lossy copy fail.
+    """
     return {
         "report-version": REPORT_VERSION,
         "command": command,

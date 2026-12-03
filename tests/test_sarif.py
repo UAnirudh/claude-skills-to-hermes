@@ -15,7 +15,15 @@ from skill_bridge.annotations import (
 )
 from skill_bridge.cli import main
 from skill_bridge.sync import run_sync
-from tests.test_annotations import COPY, DETAIL, finding, report, write_project
+from tests.test_annotations import (
+    COPY,
+    DETAIL,
+    check_finding,
+    check_report,
+    finding,
+    report,
+    write_project,
+)
 
 LEVELS = {
     "stale": "error",
@@ -197,6 +205,19 @@ def test_an_unknown_kind_is_still_a_valid_result():
     assert result["ruleId"] == "skill-bridge/future-kind"
     assert result["level"] == "warning"
     assert result["message"]["text"] == "demo (hermes): something new"
+
+
+def test_a_check_document_is_one_rule_per_rule_at_its_own_line():
+    result = only_result(
+        check_report(
+            check_finding("lossy", "allowed-tools", "codex cannot express this", line=4)
+        )
+    )
+
+    assert result["ruleId"] == "skill-bridge/allowed-tools"
+    assert result["level"] == "warning"
+    assert result["message"]["text"] == "codex cannot express this"
+    assert location_of(result) == ("C:/t/skills/demo/SKILL.md", 4)
 
 
 def test_the_cli_writes_sarif_from_a_file(tmp_path):

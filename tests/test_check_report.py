@@ -213,6 +213,37 @@ def test_a_lossy_field_is_its_own_level_at_its_own_line(tmp_path):
     assert finding["line"] == 4
 
 
+def test_failed_agrees_with_the_exit_code_when_lossy_fails(tmp_path):
+    write_skill(tmp_path / "skills", "rich", LOSSY)
+
+    result = run(
+        "validate",
+        str(tmp_path / "skills"),
+        "--harness",
+        "codex",
+        "--fail-on-lossy",
+        "--json",
+    )
+
+    document = as_document(result)
+    assert result.exit_code == 1
+    assert validate(document, checks.schema()) == []
+    assert document["counts"][checks.LOSSY] == 1
+    # The exit code fails the copy, so the document says one copy failed too.
+    assert document["failed"] == 1
+
+
+def test_a_lossy_copy_is_not_a_failure_without_the_flag(tmp_path):
+    write_skill(tmp_path / "skills", "rich", LOSSY)
+
+    result = run("validate", str(tmp_path / "skills"), "--harness", "codex", "--json")
+
+    document = as_document(result)
+    assert result.exit_code == 0
+    assert document["counts"][checks.LOSSY] == 1
+    assert document["failed"] == 0
+
+
 def test_the_schema_names_the_version_and_both_commands():
     schema = checks.schema()
 

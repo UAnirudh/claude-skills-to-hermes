@@ -1137,7 +1137,8 @@ def accept_cmd(
 @click.option(
     "--report",
     default=None,
-    help="doctor --json document to read, '-' for stdin (default: run the check)",
+    help="doctor, lint or validate --json document to read, '-' for stdin "
+    "(default: run the check)",
 )
 @click.option(
     "--format",
@@ -1163,12 +1164,16 @@ def annotate_cmd(
 ) -> None:
     """Publish each finding to CI, as GitHub annotations or a SARIF log.
 
-    Reads a `doctor --json` document with --report (or '-' for stdin), or runs
-    the same check itself, and writes one workflow command per file that differs
-    inside a copy: an error for drift a command can fix, a warning for a copy
-    that needs a decision. Pointing at the file and line means a reviewer sees
-    the annotation where the change belongs instead of on line 1, and a clean
-    profile prints nothing at all.
+    Reads a `doctor --json` document with --report (or '-' for stdin), or a
+    `lint`/`validate --json` one, or runs the same check itself, and writes one
+    workflow command per file that differs inside a copy: an error for drift a
+    command can fix, a warning for a copy that needs a decision. Pointing at
+    the file and line means a reviewer sees the annotation where the change
+    belongs instead of on line 1, and a clean profile prints nothing at all.
+
+    A check document's own `level` and `message` are used as they are: they
+    are already about one rule in one copy, so `lossy` is a warning, exactly
+    as `doctor` reports a field a harness cannot express.
 
     `--format sarif` writes the same findings as a SARIF 2.1.0 log for GitHub
     code scanning instead, one rule per kind and one result per file, so drift
@@ -1186,7 +1191,7 @@ def annotate_cmd(
             )
             document = json.loads(raw)
         except (OSError, json.JSONDecodeError) as exc:
-            raise click.ClickException(f"not a doctor report: {exc}") from exc
+            raise click.ClickException(f"not a skill-bridge report: {exc}") from exc
     else:
         load_exporters()
         try:
@@ -1393,7 +1398,7 @@ def validate_cmd(
         target = _parse_format(harness)
 
     invalid = 0
-    lossy = 0
+    failed = 0
     findings: list[dict[str, object]] = []
     for skill_dir in skill_dirs:
         bundle = load_skill(skill_dir)
@@ -1425,36 +1430,41 @@ def validate_cmd(
                     f"[{color}]{escape(issue.level.upper())}[/] "
                     f"{where}{escape(issue.field)}: {escape(issue.message)}"
                 )
-        if target is None:
-            continue
-        lost = lossy_fields(bundle.frontmatter, target)
-        lossy += len(lost)
-        for field in lost:
-            path, line = checks.locate(skill_dir, field)
-            findings.append(
-                checks.finding(
-                    level=checks.LOSSY,
-                    rule=field,
-                    skill=bundle.name,
-                    target=target.value,
-                    path=skill_dir,
-                    file=path,
-                    line=line,
-                    message=(
-                        f"{target.value} cannot express this natively; it is "
-                        "parked in metadata.skill-bridge.extra for a later hop"
-                    ),
+        lost: list[str] = []
+        if target is not None:
+            lost = lossy_fields(bundle.frontmatter, target)
+            for field in lost:
+                path, line = checks.locate(skill_dir, field)
+                findings.append(
+                    checks.finding(
+                        level=checks.LOSSY,
+                        rule=field,
+                        skill=bundle.name,
+                        target=target.value,
+                        path=skill_dir,
+                        file=path,
+                        line=line,
+                        message=(
+                            f"{target.value} cannot express this natively; it is "
+                            "parked in metadata.skill-bridge.extra for a later hop"
+                        ),
+                    )
                 )
-            )
-            if as_json:
-                continue
-            console.print(
-                f"[yellow]LOSSY[/] {where}{escape(field)}: {target.value} "
-                "cannot express this natively; it is parked in "
-                "metadata.skill-bridge.extra for a later hop"
-            )
-        if not lost and one and not as_json:
-            console.print(f"{OK} Nothing lost converting to {target.value}")
+                if as_json:
+                    continue
+                console.print(
+                    f"[yellow]LOSSY[/] {where}{escape(field)}: {target.value} "
+                    "cannot express this natively; it is parked in "
+                    "metadata.skill-bridge.extra for a later hop"
+                )
+            if not lost and one and not as_json:
+                console.print(f"{OK} Nothing lost converting to {target.value}")
+        # `failed` is the run's verdict, which the exit code repeats: an
+        # invalid copy, or one that is only lossy when --fail-on-lossy makes
+        # that a failure, so a job reading the document and one reading the
+        # exit code never disagree.
+        if not report.ok or (fail_on_lossy and lost):
+            failed += 1
 
     if not one and not as_json:
         console.print(
@@ -1469,14 +1479,14 @@ def validate_cmd(
                     command="validate",
                     path=Path(source),
                     checked=len(skill_dirs),
-                    failed=invalid,
+                    failed=failed,
                     findings=findings,
                 ),
                 indent=2,
             )
         )
 
-    if invalid or (fail_on_lossy and lossy):
+    if failed:
         raise SystemExit(1)
 
 

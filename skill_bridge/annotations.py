@@ -1,8 +1,11 @@
-"""Turn a ``skill-bridge doctor --json`` report into CI findings.
+"""Turn a ``skill-bridge --json`` report into CI findings.
 
 Two writers, one reading of the report: ``annotations`` prints GitHub workflow
 commands for a CI log, and ``sarif`` builds a SARIF 2.1.0 log that GitHub code
 scanning ingests, so drift shows up in the Security tab and on the pull request.
+A ``doctor --json`` report and a ``lint``/``validate --json`` one are both read
+here: doctor says whether a copy follows its source, the other two whether a
+skill is valid, and all three name the file and the line to annotate.
 
 Both are kept in the package, not in a CI script, so a project that installs
 skill-bridge from pip can publish findings with ``skill-bridge annotate``. One
@@ -24,6 +27,14 @@ from urllib.parse import quote
 
 #: Kinds a command fixes, and which therefore fail the annotation contract.
 ERROR_KINDS = {"stale", "out-of-sync"}
+
+#: The two levels a workflow command can carry.
+ERROR = "error"
+WARNING = "warning"
+
+#: The commands that write a check document. `doctor` has none: it covers a
+#: profile, while these two report the skills under one path.
+CHECK_COMMANDS = {"lint", "validate"}
 
 #: The SARIF version GitHub code scanning ingests, and its published schema.
 SARIF_VERSION = "2.1.0"
@@ -57,12 +68,40 @@ def escape_property(value: str) -> str:
 
 def level_for(kind: str) -> str:
     """The level a kind carries, in both writers: errors are what a command fixes."""
-    return "error" if kind in ERROR_KINDS else "warning"
+    return ERROR if kind in ERROR_KINDS else WARNING
 
 
-def _message(finding: dict) -> str:
+def _checks(document: dict) -> bool:
+    """Whether this is a `lint`/`validate` document rather than a doctor one."""
+    return document.get("command") in CHECK_COMMANDS
+
+
+def _kind(finding: dict, checks: bool) -> str:
+    """The problem a finding is about: a check names its rule, doctor its kind."""
+    if checks:
+        return str(finding.get("rule") or "finding")
+    return str(finding.get("kind", "finding"))
+
+
+def _level(finding: dict, checks: bool) -> str:
+    """The level a finding carries, in both writers.
+
+    A check document names its own level, which also has `lossy` in it; a
+    workflow command only has error and warning, so a lossy field is a warning,
+    exactly as doctor reports one that a target harness cannot express.
+    """
+    if checks:
+        return ERROR if finding.get("level") == ERROR else WARNING
+    return level_for(_kind(finding, checks))
+
+
+def _message(finding: dict, checks: bool) -> str:
     """The one line a reader sees for a finding, before any escaping."""
-    kind = str(finding.get("kind", "finding"))
+    if checks:
+        # Already a sentence about one rule in one copy, so naming the skill
+        # again would only repeat it.
+        return str(finding.get("message") or _kind(finding, checks))
+    kind = _kind(finding, checks)
     who = f"{finding.get('skill', '?')} ({finding.get('target', '?')})"
     return f"{who}: {finding.get('detail') or kind}"
 
@@ -70,7 +109,12 @@ def _message(finding: dict) -> str:
 def _targets(finding: dict) -> list[tuple[str, int]]:
     """The files a finding names, with a usable line number for each."""
     items = finding.get("files") or [
-        {"file": finding.get("file") or finding.get("path") or "", "line": 1}
+        {
+            "file": finding.get("file") or finding.get("path") or "",
+            # A check document has a line of its own; doctor's does not, and
+            # line 1 is the most a finding without files can say.
+            "line": finding.get("line") or 1,
+        }
     ]
     targets: list[tuple[str, int]] = []
     for item in items:
@@ -84,16 +128,17 @@ def _targets(finding: dict) -> list[tuple[str, int]]:
 
 def annotations(document: dict) -> list[str]:
     """One workflow command per file named by each finding, in report order."""
+    checks = _checks(document)
     lines: list[str] = []
     for finding in document.get("findings") or []:
-        kind = str(finding.get("kind", "finding"))
         # The skill and harness go in the message, not a title property: a
         # property value has to escape ``:`` and ``,``, which turns the one line
         # a reader sees into noise like ``doctor%3A out-of-sync``.
-        message = escape(_message(finding))
+        message = escape(_message(finding, checks))
+        level = _level(finding, checks)
         for path, line in _targets(finding):
             lines.append(
-                f"::{level_for(kind)} file={escape_property(path)},line={line}::{message}"
+                f"::{level} file={escape_property(path)},line={line}::{message}"
             )
     return lines
 
@@ -125,12 +170,13 @@ def sarif(document: dict, *, root: Path | None = None) -> dict:
     log, with no results, so a workflow can always upload it.
     """
     base = (Path(root) if root is not None else Path.cwd()).resolve()
+    checks = _checks(document)
     rules: list[dict] = []
     rule_indexes: dict[str, int] = {}
     results: list[dict] = []
 
     for finding in document.get("findings") or []:
-        kind = str(finding.get("kind", "finding"))
+        kind = _kind(finding, checks)
         rule_id = f"{TOOL_NAME}/{kind}"
         if rule_id not in rule_indexes:
             rule_indexes[rule_id] = len(rules)
@@ -139,10 +185,10 @@ def sarif(document: dict, *, root: Path | None = None) -> dict:
                     "id": rule_id,
                     "name": kind.replace("-", " ").title().replace(" ", ""),
                     "shortDescription": {"text": RULE_TITLES.get(kind, kind)},
-                    "defaultConfiguration": {"level": level_for(kind)},
+                    "defaultConfiguration": {"level": _level(finding, checks)},
                 }
             )
-        message = _message(finding)
+        message = _message(finding, checks)
         for path, line in _targets(finding):
             uri = _uri(path, base)
             # The fingerprint names the problem and the file, never the line, so
@@ -154,7 +200,7 @@ def sarif(document: dict, *, root: Path | None = None) -> dict:
                 {
                     "ruleId": rule_id,
                     "ruleIndex": rule_indexes[rule_id],
-                    "level": level_for(kind),
+                    "level": _level(finding, checks),
                     "message": {"text": message},
                     "locations": (
                         [
