@@ -541,9 +541,10 @@ A run replaces a copy already there only when Skill Bridge wrote it itself and
 nobody edited it since — a refresh. A hand-written skill, or a copy whose
 edits are somebody's work, stops `convert`, `reverse` and `batch` with exit
 code 1 and is left exactly as it is; `--force` is the deliberate way to
-replace that copy. `convert`, `reverse` and `batch` check every destination
-before writing any of them, so when one skill would be replaced none is
-converted and the tree is left as it was.
+replace that copy, and the run says which one it replaced once it is done.
+`convert`, `reverse` and `batch` check every destination before writing any
+of them, so when one skill would be replaced none is converted and the tree
+is left as it was.
 
 ## What gets converted
 

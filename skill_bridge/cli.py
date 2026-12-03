@@ -137,6 +137,8 @@ def _print_results(
                 f"{mark} {escape(r.skill_name)} {ARROW} "
                 f"{r.target_format.value}{loc}"
             )
+            if r.replaced is not None:
+                console.print(f"    [yellow]replaced {escape(r.replaced)}[/yellow]")
         for w in r.warnings:
             _print_warning(w)
 
@@ -1847,6 +1849,8 @@ def convert_cmd(
                 f"{OK} {escape(result.skill_name)} {ARROW} {fmt.value} "
                 f"({escape(str(result.output_dir))})"
             )
+            if result.replaced is not None:
+                console.print(f"    [yellow]replaced {escape(result.replaced)}[/yellow]")
             for w in result.warnings:
                 _print_warning(w)
 

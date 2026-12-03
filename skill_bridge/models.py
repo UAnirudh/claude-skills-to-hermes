@@ -121,3 +121,6 @@ class ConversionResult:
     #: True when nothing was written: sync refused the copy, so ``output_dir``
     #: is where a conversion would have gone, not somewhere that exists.
     skipped: bool = False
+    #: What a run replaced at ``output_dir``: "a hand-written skill", or
+    #: "a copy edited by hand". None when nothing was replaced.
+    replaced: str | None = None

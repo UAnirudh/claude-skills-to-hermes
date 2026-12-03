@@ -149,11 +149,20 @@ def convert_skill(
             local_changes=local_changes,
         )
         final_dir = out / Path(result.output_dir).relative_to(holder)
-        if protect_existing:
-            existing = _existing_copy(final_dir)
-            if existing is not None and (not existing.generated or existing.edited):
+        replaced = None
+        existing = _existing_copy(final_dir)
+        if existing is not None and (not existing.generated or existing.edited):
+            if protect_existing:
                 raise ExistingCopyError(existing)
+            # A run that was allowed to replace it says so afterwards: the
+            # copy is somebody's work, not one this run could refresh.
+            replaced = (
+                "a hand-written skill"
+                if not existing.generated
+                else "a copy edited by hand"
+            )
         _swap_into_place(Path(result.output_dir), final_dir, holder=holder)
+        result.replaced = replaced
     finally:
         shutil.rmtree(holder, ignore_errors=True)
 

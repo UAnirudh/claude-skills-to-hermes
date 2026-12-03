@@ -267,6 +267,47 @@ def test_convert_force_replaces_a_copy_edited_by_hand(tmp_path):
     assert "# mine too" not in skill_md.read_text(encoding="utf-8")
 
 
+def test_convert_force_says_it_replaced_a_hand_written_skill(tmp_path):
+    out = tmp_path / "out"
+    hand = out / ".hermes" / "skills" / "code-review"
+    hand.mkdir(parents=True)
+    (hand / "SKILL.md").write_text(
+        "---\nname: code-review\ndescription: Mine.\n---\n\n# Mine\n",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "convert",
+            str(EXAMPLE),
+            "--to",
+            "hermes",
+            "--output",
+            str(out),
+            "--force",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "replaced a hand-written skill" in result.output
+
+
+def test_convert_force_says_it_replaced_a_hand_edited_copy(tmp_path):
+    out = tmp_path / "out"
+    args = ["convert", str(EXAMPLE), "--to", "hermes", "--output", str(out)]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    skill_md = out / ".hermes" / "skills" / "code-review" / "SKILL.md"
+    skill_md.write_text(
+        skill_md.read_text(encoding="utf-8") + "\n# mine too\n", encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(main, [*args, "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert "replaced a copy edited by hand" in result.output
+
+
 def test_convert_checks_every_destination_before_writing_any(tmp_path):
     src = tmp_path / "src"
     for name in ("early", "late"):
