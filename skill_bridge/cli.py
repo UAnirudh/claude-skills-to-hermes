@@ -793,16 +793,23 @@ def install_cmd(
             console.print(
                 f"[bold]Skills go to:[/bold] {escape(str(target_root))}"
             )
-        report = run_adopt(
-            target,
-            from_formats=sources or None,
-            scope=write_scope,
-            target_path=to_path,
-            force=force,
-            validate=not no_validate,
-            dry_run=dry_run,
-        )
+        try:
+            report = run_adopt(
+                target,
+                from_formats=sources or None,
+                scope=write_scope,
+                target_path=to_path,
+                force=force,
+                validate=not no_validate,
+                dry_run=dry_run,
+            )
+        except DuplicateDestinationsError as exc:
+            _print_refusals(exc)
+            raise SystemExit(1) from exc
         _print_adopt(report, dry_run=dry_run)
+        if report.clashes:
+            _print_refusals(DuplicateDestinationsError(report.clashes))
+            raise SystemExit(1)
     if not dry_run:
         console.print("\nKeep it current: [cyan]skill-bridge sync[/cyan] or [cyan]skill-bridge watch[/cyan]")
 
@@ -1370,17 +1377,24 @@ def adopt_cmd(
     """
     load_exporters()
     target = _parse_format(target_format)
-    report = run_adopt(
-        target,
-        from_formats=[_parse_format(f) for f in from_formats] or None,
-        scope=scope,
-        target_path=to_path,
-        force=force,
-        validate=not no_validate,
-        dry_run=dry_run,
-    )
+    try:
+        report = run_adopt(
+            target,
+            from_formats=[_parse_format(f) for f in from_formats] or None,
+            scope=scope,
+            target_path=to_path,
+            force=force,
+            validate=not no_validate,
+            dry_run=dry_run,
+        )
+    except DuplicateDestinationsError as exc:
+        _print_refusals(exc)
+        raise SystemExit(1) from exc
     console.print(f"[bold]Source harnesses scanned[/bold] {ARROW} {target.value}\n")
     _print_adopt(report, dry_run=dry_run)
+    if report.clashes:
+        _print_refusals(DuplicateDestinationsError(report.clashes))
+        raise SystemExit(1)
 
 
 @main.command("inspect")
@@ -1835,18 +1849,18 @@ def convert_cmd(
         fmt_out = base_out if len(formats) == 1 else base_out / fmt.value
         placements.append((fmt, fmt_out / exporter.default_output_subdir))
 
-    if not dry_run:
-        # Two skills with one name convert into the same folder, where the
-        # second would replace the first without a word; --force cannot pick
-        # one of them, so the run refuses instead of losing one silently.
-        clashes = [
-            clash
-            for _fmt, fmt_out in placements
-            for clash in duplicate_destinations(skill_dirs, fmt_out)
-        ]
-        if clashes:
-            _print_refusals(DuplicateDestinationsError(clashes))
-            raise SystemExit(1)
+    # Two skills with one name convert into the same folder, where the second
+    # would replace the first without a word; --force cannot pick one of them,
+    # so the run refuses instead of losing one silently. A dry run refuses it
+    # too: listing both would say the tree is fine when a run writes neither.
+    clashes = [
+        clash
+        for _fmt, fmt_out in placements
+        for clash in duplicate_destinations(skill_dirs, fmt_out)
+    ]
+    if clashes:
+        _print_refusals(DuplicateDestinationsError(clashes))
+        raise SystemExit(1)
 
     if not dry_run and not force:
         # Every destination before any of them is written: refusing only when
@@ -1976,18 +1990,26 @@ def reverse_cmd(
             raise SystemExit(1)
 
     if dry_run:
-        plans = (
-            [plan_skill(one_skill, tgt_fmt, tgt_root, validate=not no_validate)]
-            if one_skill is not None
-            else plan_reverse(
-                src_fmt,
-                tgt_fmt,
-                source_path=from_path,
-                target_path=to_path,
-                scope=scope,
-                validate=not no_validate,
+        try:
+            plans = (
+                [
+                    plan_skill(
+                        one_skill, tgt_fmt, tgt_root, validate=not no_validate
+                    )
+                ]
+                if one_skill is not None
+                else plan_reverse(
+                    src_fmt,
+                    tgt_fmt,
+                    source_path=from_path,
+                    target_path=to_path,
+                    scope=scope,
+                    validate=not no_validate,
+                )
             )
-        )
+        except DuplicateDestinationsError as exc:
+            _print_refusals(exc)
+            raise SystemExit(1) from exc
         _print_dry_run(plans, force=force)
         return
 
@@ -2163,6 +2185,9 @@ def sync_cmd(
             dry_run=dry_run,
             lock_wait=lock_timeout,
         )
+    except DuplicateDestinationsError as exc:
+        _print_refusals(exc)
+        raise SystemExit(1) from exc
     except (FileNotFoundError, RemoteError) as exc:
         if not prune or isinstance(exc, RemoteError):
             console.print(f"[red]{escape(str(exc))}[/red]")
@@ -2367,7 +2392,12 @@ def batch_cmd(
         raise SystemExit(1)
 
     if dry_run:
-        _print_dry_run(plan_batch(source_root, formats, output), force=force)
+        try:
+            plans = plan_batch(source_root, formats, output)
+        except DuplicateDestinationsError as exc:
+            _print_refusals(exc)
+            raise SystemExit(1) from exc
+        _print_dry_run(plans, force=force)
         return
 
     try:

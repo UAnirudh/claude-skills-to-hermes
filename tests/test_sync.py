@@ -7,6 +7,7 @@ from click.testing import CliRunner
 
 from skill_bridge.agent_paths import global_skill_root, resolve_skill_path
 from skill_bridge.cli import main
+from skill_bridge.converter import DuplicateDestinationsError
 from skill_bridge.config import (
     SkillLocation,
     SyncProfile,
@@ -157,6 +158,33 @@ def _write_copy(root: Path, name: str, note: str, *, seen_at: int) -> Path:
     )
     os.utime(path, ns=(seen_at, seen_at))
     return skill_dir
+
+
+def test_sync_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = tmp_path / "hermes"
+    for folder in ("a", "b"):
+        skill = src / folder
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: code-review\ndescription: One of two copies.\n---\n\n"
+            f"# From {folder}\n",
+            encoding="utf-8",
+        )
+    target = tmp_path / "codex"
+    profile = SyncProfile(
+        name="test",
+        sources=[SkillLocation(format=AgentFormat.HERMES, path=src)],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=target)],
+    )
+
+    # A copy is picked per directory name, so two directories naming one
+    # skill both reach the target; the second would replace the first.
+    with pytest.raises(DuplicateDestinationsError):
+        sync_profile(profile)
+    with pytest.raises(DuplicateDestinationsError):
+        sync_profile(profile, dry_run=True)
+
+    assert not target.exists()
 
 
 def _duplicate_profile(

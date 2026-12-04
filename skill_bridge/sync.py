@@ -805,6 +805,8 @@ def plan_reverse(
     The destinations are the ones the run uses, so each plan carries the copy
     already in the way: a dry run names the copy a real run would refuse
     before anything is written, and the warnings are the ones it would print.
+    A folder two skills would convert into is refused here too: listing both
+    would tell a dry run the tree is fine when a real run writes neither.
     """
     dst_root, skills, noop = _reverse_destinations(
         source_format,
@@ -816,6 +818,9 @@ def plan_reverse(
     )
     if noop:
         return []
+    clashes = duplicate_destinations(skills, dst_root)
+    if clashes:
+        raise DuplicateDestinationsError(clashes)
     return [
         plan_skill(skill_dir, target_format, dst_root, validate=validate)
         for skill_dir in skills
@@ -1091,6 +1096,20 @@ def sync_profile(
             if skill_name:
                 raise FileNotFoundError(f"Skill '{skill_name}' not found in: {listed}")
             raise FileNotFoundError(f"No skills under: {listed}")
+
+        # A copy is picked per directory name, and two directories can still
+        # name the same skill: both would land in one target folder, where the
+        # second replaces the first. Refuse before any target is written, in a
+        # dry run too, which would otherwise report both as a planned write.
+        clashes = [
+            clash
+            for target in profile.targets
+            for clash in duplicate_destinations(
+                [entry.skill_dir for entry in entries], target.path
+            )
+        ]
+        if clashes:
+            raise DuplicateDestinationsError(clashes)
 
         results: list[ConversionResult] = []
         for entry in entries:

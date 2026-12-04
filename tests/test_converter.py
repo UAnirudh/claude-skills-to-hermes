@@ -660,6 +660,59 @@ def test_reverse_refuses_two_skills_that_land_in_one_folder(tmp_path):
     assert not (tgt / "code-review").exists()
 
 
+def test_convert_dry_run_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = _two_skills_with_one_name(tmp_path / "src")
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        main,
+        ["convert", str(src), "--to", "hermes", "-o", str(out), "--dry-run"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    assert not out.exists()
+
+
+def test_batch_dry_run_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = _two_skills_with_one_name(tmp_path / "src")
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        main,
+        ["batch", str(src), "--to", "hermes", "-o", str(out), "--dry-run"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    assert not out.exists()
+
+
+def test_reverse_dry_run_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = _two_skills_with_one_name(tmp_path / "hermes")
+    tgt = tmp_path / "claude"
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(src),
+            "--to-path",
+            str(tgt),
+            "--dry-run",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    assert not tgt.exists()
+
+
 def test_reverse_dry_run_reports_the_files_without_writing(tmp_path):
     src = tmp_path / "hermes" / "code-review"
     src.mkdir(parents=True)

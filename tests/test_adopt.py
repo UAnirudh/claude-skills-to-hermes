@@ -91,6 +91,25 @@ def test_duplicate_names_are_imported_once(home):
     assert report.count("skip") == 1
 
 
+def test_adopt_refuses_two_skills_of_one_name_in_one_tree(home):
+    root = global_skill_root(AgentFormat.CLAUDE_CODE)
+    for folder in ("a", "b"):
+        skill = root / folder
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: same-skill\ndescription: One of two copies.\n---\n\n"
+            f"# From {folder}\n",
+            encoding="utf-8",
+        )
+
+    result = CliRunner().invoke(main, ["adopt", "--to", "hermes"])
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    # One of the two is not imported: the tree is refused as a whole.
+    assert not (global_skill_root(AgentFormat.HERMES) / "same-skill").exists()
+
+
 def test_cli_adopt_keeps_brackets_in_a_source_path(tmp_path, monkeypatch):
     """A skip reason quotes the harness path it already imported from."""
     home = tmp_path / "home [old]"

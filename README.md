@@ -548,6 +548,14 @@ replace that copy, and the run says which one it replaced once it is done.
 of them, so when one skill would be replaced none is converted and the tree
 is left as it was.
 
+Two skills whose names convert to the same folder are refused the same way:
+`convert`, `reverse` and `batch` name both sources and write neither, in a
+`--dry-run` too, which never lists copies a real run would not write. `sync`
+refuses them too, and `adopt` refuses them within one harness tree; a name
+mirrored across harnesses is still imported once, which is what `adopt` is
+for. `--force` does not change any of it, because the copy replaced would be
+one the same run wrote a moment earlier.
+
 ## What gets converted
 
 - **SKILL.md** — normalized frontmatter (`name`, `description`, spec-compliant slugs) in a deterministic key order, so repeated conversions are byte-identical

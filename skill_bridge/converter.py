@@ -414,9 +414,18 @@ def plan_batch(
 
     The destinations are the ones the run uses, so each plan carries the copy
     already in the way: a dry run names the copy a real run would refuse
-    instead of converting the tree only to say so.
+    instead of converting the tree only to say so. A folder two skills would
+    convert into is refused here too: listing both would tell a dry run the
+    tree is fine when a real run writes neither copy.
     """
     skills, placements = _batch_destinations(source_root, target_formats, output_base)
+    clashes = [
+        clash
+        for _fmt, out in placements
+        for clash in duplicate_destinations(skills, out)
+    ]
+    if clashes:
+        raise DuplicateDestinationsError(clashes)
     return [
         plan_skill(skill_dir, fmt, out, validate=validate)
         for fmt, out in placements
