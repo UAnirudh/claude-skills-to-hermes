@@ -36,11 +36,13 @@ dev = [
   "pytest>=8.0",
   "pytest-cov>=5.0",
   "watchdog>=4.0",
+  "ruff>=0.17.0",
 ]
 all = [
   "watchdog>=4.0",
   "pytest>=8.0",
   "pytest-cov>=5.0",
+  "ruff>=0.17.0",
 ]
 
 [project.scripts]
