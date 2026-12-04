@@ -723,8 +723,16 @@ def test_a_clone_authenticates_without_storing_the_token(tmp_path):
     assert url in store
 
 
-def test_a_rejected_token_is_not_printed(tmp_path):
+def test_a_rejected_token_is_not_printed(tmp_path, monkeypatch):
     server, url = serve_auth_repo(tmp_path)
+    # A machine with a credential helper (Windows ships Git Credential
+    # Manager, macOS and Windows desktop git both do) answers the 401 by opening
+    # the helper's own window, so the clone would wait for somebody to click
+    # rather than fail. An empty helper resets the list for this test's git
+    # commands, which is the state of a machine that has none.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "")
     try:
         source = GitSource.parse(url.replace("http://", "http://bot:wrongtoken@"))
         with pytest.raises(RemoteError) as caught:
