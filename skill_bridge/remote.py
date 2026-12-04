@@ -222,7 +222,7 @@ def checkout_dir(git: GitSource) -> Path:
     overwrite each other on every run — while `watch`, which never fetches,
     reads whichever of them happened to run last.
     """
-    material = f"{git.url}\0{git.ref or ''}".encode("utf-8")
+    material = f"{git.url}\0{git.ref or ''}".encode()
     digest = hashlib.sha256(material).hexdigest()[:10]
     name = _slug(git.url)
     if git.ref:
@@ -315,7 +315,7 @@ def _auth_config(git: GitSource) -> dict[str, str]:
     credentials = _credentials(git)
     if credentials is None:
         return {}
-    secret = f"{credentials[0]}:{credentials[1]}".encode("utf-8")
+    secret = f"{credentials[0]}:{credentials[1]}".encode()
     header = "AUTHORIZATION: basic " + base64.b64encode(secret).decode("ascii")
     parts = urlsplit(git.url)
     if parts.netloc:
@@ -347,6 +347,7 @@ def _run(
         proc = subprocess.run(
             ["git", *args],
             cwd=str(cwd) if cwd else None,
+            check=False,
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT,
