@@ -104,6 +104,34 @@ def test_sync_skill_matches_the_frontmatter_slug(tmp_path):
     assert (target / "my-fancy-skill" / "SKILL.md").is_file()
 
 
+def test_sync_dry_run_names_the_folder_the_copy_lands_in(tmp_path):
+    """A dry run reports the folder a real run writes, not the source folder."""
+    src = tmp_path / "source" / "old-folder"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text(
+        "---\nname: new-name\ndescription: The folder was renamed here.\n---\n\n# New\n",
+        encoding="utf-8",
+    )
+    target = tmp_path / "target"
+    profile = SyncProfile(
+        name="test",
+        source=SkillLocation(format=AgentFormat.GENERIC, path=tmp_path / "source"),
+        targets=[SkillLocation(format=AgentFormat.HERMES, path=target)],
+    )
+
+    planned = sync_profile(profile, dry_run=True)
+
+    assert [r.output_dir for r in planned] == [target / "new-name"]
+    assert [r.skill_name for r in planned] == ["new-name"]
+    assert not target.exists()
+
+    written = sync_profile(profile)
+
+    assert [r.output_dir for r in written] == [r.output_dir for r in planned]
+    assert (target / "new-name" / "SKILL.md").is_file()
+    assert not (target / "old-folder").exists()
+
+
 def test_sync_unknown_skill_lists_the_sources(tmp_path):
     from skill_bridge.config import SkillLocation, SyncProfile
 

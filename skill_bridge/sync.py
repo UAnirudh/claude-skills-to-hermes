@@ -645,6 +645,20 @@ def _conflict_note(slug: str, found: list[tuple[str, int]]) -> str:
     )
 
 
+def _folder_name(skill_dir: Path) -> str:
+    """The folder a conversion of ``skill_dir`` lands in.
+
+    Every exporter names its copy from the frontmatter ``name``, not from the
+    source directory, so a folder somebody renamed (or a skill renamed inside
+    its folder) can land somewhere else entirely. Only the rare skill without a
+    readable name falls back to the directory's own name, as the exporter does.
+    """
+    try:
+        return slugify_name(load_skill(skill_dir).name)
+    except (OSError, ValueError):
+        return slugify_name(skill_dir.name)
+
+
 def _refused_copy(
     skill_dir: Path,
     found: list[tuple[str, int]],
@@ -657,7 +671,7 @@ def _refused_copy(
     """
     if not profile.targets:
         return []
-    slug = slugify_name(skill_dir.name)
+    slug = _folder_name(skill_dir)
     target = profile.targets[0]
     return [
         ConversionResult(
@@ -923,7 +937,6 @@ def _planned_results(
         found = _unresolved_markers(entry.skill_dir)
         if found:
             return _refused_copy(entry.skill_dir, found, profile)
-    slug = slugify_name(entry.skill_dir.name)
     origin = _git_origin(entry.location, entry.skill_dir)
     scratch = Path(tempfile.mkdtemp(prefix="skill-bridge-dry-run-"))
     try:
@@ -931,21 +944,26 @@ def _planned_results(
         for target in _write_targets(
             profile, entry.location, entry.skill_dir, provenance=entry.provenance
         ):
+            staged = scratch / target.format.value
             converted = convert_skill(
                 entry.skill_dir,
                 target.format,
-                scratch / target.format.value,
+                staged,
                 validate=profile.validate,
                 source_git=origin,
                 provenance=entry.provenance,
                 local_changes=entry.provenance is not None,
             )
+            # The conversion has just landed the copy under its own name, which
+            # a renamed source folder need not match; moving it onto the target
+            # is the path a real run writes, not a guess at one.
+            landed = converted.output_dir.relative_to(staged)
             results.append(
                 ConversionResult(
                     source=entry.skill_dir,
                     target_format=target.format,
-                    output_dir=target.path / slug,
-                    skill_name=slug,
+                    output_dir=target.path / landed,
+                    skill_name=converted.skill_name,
                     warnings=converted.warnings,
                 )
             )
