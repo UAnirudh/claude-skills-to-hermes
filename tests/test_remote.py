@@ -36,7 +36,13 @@ from skill_bridge.doctor import UNFETCHED, diagnose
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import read_marker
 from skill_bridge.prune import pending_fetch, plan_removals, source_disappeared
-from skill_bridge.remote import GitSource, RemoteError, checkout, checkout_dir
+from skill_bridge.remote import (
+    GitSource,
+    RemoteError,
+    _ssh_env,
+    checkout,
+    checkout_dir,
+)
 from skill_bridge.sync import collect_source_skills, run_sync, sync_profile
 from skill_bridge.watch import watch_roots
 
@@ -685,7 +691,11 @@ def serve_auth_repo(tmp_path, *, userinfo: str = "bot:tok3n"):
             super().__init__(*args, directory=str(served), **kwargs)
 
         def _allowed(self) -> bool:
-            if self.headers.get("Authorization") == expected:
+            # The scheme is case-insensitive, and the two paths differ: a
+            # header git was handed says `basic`, while git writes `Basic`
+            # itself for credentials it got from a helper.
+            header = self.headers.get("Authorization") or ""
+            if header.lower() == expected.lower():
                 return True
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="skills"')
@@ -791,6 +801,70 @@ def test_a_rejected_token_fails_instead_of_asking_a_helper(tmp_path, monkeypatch
     assert not prompted.exists(), "the sync asked a helper to prompt"
     assert "wrongtoken" not in str(caught.value)
     assert not out.exists()
+
+
+def test_a_helper_can_still_answer_with_its_credentials(tmp_path, monkeypatch):
+    """The setting only stops a helper asking; one that knows still answers."""
+    server, url = serve_auth_repo(tmp_path)
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "import sys\n"
+        "sys.stdout.write('username=bot\\npassword=tok3n\\n')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", f'!"{sys.executable}" "{helper}"')
+    try:
+        path = checkout(GitSource.parse(url, subdir="skills"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert read_skill(path)
+
+
+def test_ssh_is_told_not_to_prompt(monkeypatch):
+    """A passphrase or host-key question would wait: ssh must fail instead."""
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+
+    env = _ssh_env()
+
+    assert "BatchMode=yes" in env["GIT_SSH_COMMAND"]
+
+
+def test_a_users_ssh_command_keeps_its_own_options(monkeypatch):
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -i ~/.ssh/work")
+
+    env = _ssh_env()
+
+    assert env["GIT_SSH_COMMAND"] == "ssh -i ~/.ssh/work -o BatchMode=yes"
+
+
+def test_an_ssh_remote_runs_ssh_with_batch_mode(tmp_path, monkeypatch):
+    """A clone over ssh hands ssh BatchMode, so it cannot stop to ask."""
+    args = tmp_path / "ssh-args"
+    fake = tmp_path / "fake-ssh.py"
+    fake.write_text(
+        "import os, sys\n"
+        "open(os.environ['FAKE_SSH_ARGS'], 'w', encoding='utf-8')"
+        ".write(' '.join(sys.argv[1:]))\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_SSH_ARGS", str(args))
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.setenv("GIT_SSH_COMMAND", f'"{sys.executable}" "{fake}"')
+
+    with pytest.raises(RemoteError) as caught:
+        checkout(GitSource.parse("ssh://git@example.invalid/skills.git"))
+
+    assert "BatchMode=yes" in args.read_text(encoding="utf-8")
+    assert "did not finish" not in str(caught.value)
 
 
 def test_a_token_can_be_read_from_the_environment(tmp_path, monkeypatch):

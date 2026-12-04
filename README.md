@@ -293,13 +293,15 @@ checkout and warns, so the run still converts what it converted last time.
 `skill-bridge fetch` checks the sources out and prints where each one landed,
 which is the copy a run reads (`--refresh` fetches current commits first).
 
-Git runs with terminal prompts disabled and with credential helpers told not
-to ask, so a private repository needs credentials git can use without asking:
-an ssh key, a credential helper that already holds the credential, or a token
-in the URL (`https://<token>@github.com/...`). Without one the run fails with
-a message saying so instead of opening a password prompt or a helper's window
-(the window Git Credential Manager, shipped with git on Windows and macOS, puts
-up for a rejected token). A token in
+Git runs with terminal prompts disabled, with credential helpers told not to
+ask and with ssh in `BatchMode`, so a private repository needs credentials
+git can use without asking: an ssh key that needs no passphrase, a credential
+helper that already holds the credential, or a token in the URL
+(`https://<token>@github.com/...`). Without one the run fails with a message
+saying so instead of opening a password prompt, a helper's window (the one Git
+Credential Manager, shipped with git on Windows and macOS, puts up for a
+rejected token) or a passphrase or host-key question on the terminal. A token
+in
 the URL is used only to authenticate: it is removed from the repository's
 name, so `sync`, `fetch`, `doctor` and error messages never print it, and it is
 passed to git for one command instead of being copied into the clone's config

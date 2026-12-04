@@ -11,10 +11,10 @@ event; and a fetch that fails falls back to the last checkout with a warning,
 because an offline laptop can still sync what it last saw.
 
 Nothing here guesses at credentials. Git is run with its terminal prompt
-disabled and with credential helpers told not to ask, so a private repository
-either works through the user's own ssh key or a credential its helper already
-holds, or fails with a message saying so instead of opening a window nobody is
-there to click. A
+disabled, with credential helpers told not to ask and with ssh in BatchMode,
+so a private repository either works through the user's own ssh key or a
+credential its helper already holds, or fails with a message saying so instead
+of opening a window or asking for a passphrase nobody is there to type. A
 token written into the URL is lifted out of it when the source is parsed and
 handed to git as a header scoped to that repository, so it appears neither in
 a message that names the source nor in the checkout's own config.
@@ -276,6 +276,33 @@ def _config_env(entries: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def _ssh_env() -> dict[str, str]:
+    """Environment that stops ssh asking a person, so a sync cannot hang.
+
+    `GIT_TERMINAL_PROMPT` only stops git's own prompt, `credential.interactive`
+    only a helper's; ssh asks for a key's passphrase and for an unknown host
+    key on its own terminal. BatchMode makes both fail with a message instead,
+    which is the same answer the other two give. A command the user set keeps
+    its own ssh config and gets the option added, and a machine whose git runs
+    another ssh (`GIT_SSH`, plink on Windows) is left alone: BatchMode is an
+    OpenSSH option, and it is git's own default elsewhere.
+    """
+    if os.environ.get("GIT_SSH"):
+        return {}
+    command = os.environ.get("GIT_SSH_COMMAND")
+    if command is not None:
+        if "BatchMode" in command:
+            return {}
+        return {"GIT_SSH_COMMAND": f"{command} -o BatchMode=yes"}
+    program = shutil.which("ssh")
+    if program is None:
+        # git finds its own ssh beside itself when PATH has none, and naming
+        # a command it cannot run would replace a working remote with an
+        # error about a missing program.
+        return {}
+    return {"GIT_SSH_COMMAND": f'"{program}" -o BatchMode=yes'}
+
+
 def _auth_config(git: GitSource) -> dict[str, str]:
     """Git config entries carrying ``git``'s credentials for one command.
 
@@ -315,6 +342,7 @@ def _run(
     if auth is not None:
         config.update(_auth_config(auth))
     env.update(_config_env(config))
+    env.update(_ssh_env())
     try:
         proc = subprocess.run(
             ["git", *args],
