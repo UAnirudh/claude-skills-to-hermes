@@ -303,7 +303,6 @@ def _pick_copy(
 
 
 def _duplicate_note(
-    slug: str,
     candidates: list[tuple[SkillLocation, Path]],
     chosen: tuple[SkillLocation, Path],
     pick: SourcePick | None,
@@ -323,6 +322,9 @@ def _duplicate_note(
     (see `_maybe_edited_since_generated`), which is what keeps this check off
     the wide ``install --all`` path; `--newest` is the safe way out of it.
     """
+    # The name the run reports for the skill, so its note does not call it by
+    # its folder instead — a folder can be renamed, the skill's name cannot.
+    name = _folder_name(chosen[1])
     names = _copy_names([location for location, _ in candidates])
     index = candidates.index(chosen)
     edited = [
@@ -334,7 +336,7 @@ def _duplicate_note(
         return None
     if _maybe_edited_since_generated(chosen[1]):
         return (
-            f"'{slug}' was edited in {names[index]} and {', '.join(edited)}; "
+            f"'{name}' was edited in {names[index]} and {', '.join(edited)}; "
             f"synced the {names[index]} copy, so the edits in "
             f"{', '.join(edited)} were not combined (sync --merge keeps them)"
         )
@@ -345,7 +347,7 @@ def _duplicate_note(
         else " (sync --newest keeps the edit; sync --prefer <harness> chooses)"
     )
     return (
-        f"'{slug}' was edited in {', '.join(edited)} but synced from "
+        f"'{name}' was edited in {', '.join(edited)} but synced from "
         f"{names[index]}{hint}"
     )
 
@@ -562,7 +564,7 @@ def _merge_candidates(
     )
 
 
-def _merge_note(slug: str, merged: "_ChosenCopy") -> str | None:
+def _merge_note(merged: "_ChosenCopy") -> str | None:
     """What sync says about a merge: conflicts always, an unasked one too.
 
     A merge the user asked for that needed no resolution can stay quiet — they
@@ -570,21 +572,23 @@ def _merge_note(slug: str, merged: "_ChosenCopy") -> str | None:
     line the run reads as an ordinary fan-out, when what reached the targets is
     a combination of two harnesses' copies rather than one of them.
     """
+    # Named as the merged copy reports itself, which is the folder the merge
+    # is converted into — not the folder either source happened to live in.
+    name = _folder_name(merged.skill_dir)
     if merged.conflicts:
         details = "; ".join(
-            f"{name}: {why}" for name, why in merged.conflicts.items()
+            f"{file}: {why}" for file, why in merged.conflicts.items()
         )
-        return f"'{slug}' merged from {merged.describe()} — {details}"
+        return f"'{name}' merged from {merged.describe()} — {details}"
     if merged.implicit_merge:
         return (
-            f"'{slug}' combined {merged.describe()} without --merge: "
+            f"'{name}' combined {merged.describe()} without --merge: "
             "a copy a merge wrote is merged, not written over"
         )
     return None
 
 
 def _merge_fallback_note(
-    slug: str,
     reason: str,
     chosen: tuple[SkillLocation, Path],
     candidates: list[tuple[SkillLocation, Path]],
@@ -604,7 +608,7 @@ def _merge_fallback_note(
         }
     )
     note = (
-        f"'{slug}' could not be merged: {reason} — "
+        f"'{_folder_name(chosen[1])}' could not be merged: {reason} — "
         f"kept the {chosen[0].format.value} copy"
     )
     if dropped:
@@ -739,7 +743,7 @@ def collect_source_entries(
             merged, why_not = _merge_candidates(slug, candidates, stage)
             if merged is not None:
                 merged.implicit_merge = implicit_merge or not merge
-                note = _merge_note(slug, merged) if notes is not None else None
+                note = _merge_note(merged) if notes is not None else None
                 if note is not None:
                     notes[os.path.realpath(merged.skill_dir)] = note
                 entries.append(merged)
@@ -749,9 +753,9 @@ def collect_source_entries(
         chosen = _pick_copy(candidates, pick or (newest_copy if merge else None))
         if notes is not None and len(candidates) > 1:
             note = (
-                _merge_fallback_note(slug, why_not, chosen, candidates)
+                _merge_fallback_note(why_not, chosen, candidates)
                 if why_not is not None
-                else _duplicate_note(slug, candidates, chosen, pick)
+                else _duplicate_note(candidates, chosen, pick)
             )
             if note is not None:
                 notes[os.path.realpath(chosen[1])] = note
@@ -1037,7 +1041,7 @@ def _edited_copies_note(profile: SyncProfile, skill_dir: Path) -> str | None:
     chosen = next((c for c in candidates if os.path.realpath(c[1]) == real), None)
     if chosen is None:
         return None
-    return _duplicate_note(slug, candidates, chosen, None)
+    return _duplicate_note(candidates, chosen, None)
 
 
 def sync_changed_skill(

@@ -132,6 +132,42 @@ def test_sync_dry_run_names_the_folder_the_copy_lands_in(tmp_path):
     assert not (target / "old-folder").exists()
 
 
+def test_sync_notes_name_a_skill_by_its_frontmatter_name(tmp_path):
+    """A note names a skill as the run reports it, not as its folder does."""
+    claude, hermes = tmp_path / "claude", tmp_path / "hermes"
+    _write_copy(
+        claude,
+        "fancy-stuff",
+        "claude copy",
+        seen_at=_LATER,
+        skill_name="my-fancy-skill",
+    )
+    _write_copy(
+        hermes,
+        "fancy-stuff",
+        "hermes copy",
+        seen_at=_EARLY,
+        skill_name="my-fancy-skill",
+    )
+    target = tmp_path / "target"
+    profile = SyncProfile(
+        name="test",
+        sources=[
+            SkillLocation(format=AgentFormat.CLAUDE_CODE, path=claude),
+            SkillLocation(format=AgentFormat.HERMES, path=hermes),
+        ],
+        targets=[SkillLocation(format=AgentFormat.CODEX, path=target)],
+    )
+
+    results = sync_profile(profile)
+
+    assert [r.skill_name for r in results] == ["my-fancy-skill"]
+    assert [r.output_dir for r in results] == [target / "my-fancy-skill"]
+    notes = [w for r in results for w in r.warnings if "'my-fancy-skill'" in w]
+    assert len(notes) == 1, notes
+    assert "fancy-stuff" not in notes[0], notes[0]
+
+
 def test_sync_unknown_skill_lists_the_sources(tmp_path):
     from skill_bridge.config import SkillLocation, SyncProfile
 
@@ -175,13 +211,24 @@ _EARLY = 1_600_000_000_000_000_000
 _LATER = _EARLY + 10_000_000_000
 
 
-def _write_copy(root: Path, name: str, note: str, *, seen_at: int) -> Path:
-    """A skill whose SKILL.md says ``note`` and was modified at ``seen_at``."""
+def _write_copy(
+    root: Path,
+    name: str,
+    note: str,
+    *,
+    seen_at: int,
+    skill_name: str | None = None,
+) -> Path:
+    """A skill whose SKILL.md says ``note`` and was modified at ``seen_at``.
+
+    ``skill_name`` names the skill inside a folder of another name, which is what
+    renaming either one of them leaves behind.
+    """
     skill_dir = root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
     path = skill_dir / "SKILL.md"
     path.write_text(
-        f"---\nname: {name}\ndescription: {note}\n---\n\n# {note}\n",
+        f"---\nname: {skill_name or name}\ndescription: {note}\n---\n\n# {note}\n",
         encoding="utf-8",
     )
     os.utime(path, ns=(seen_at, seen_at))
