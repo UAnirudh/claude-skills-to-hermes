@@ -38,10 +38,12 @@ from skill_bridge.config import (
 )
 from skill_bridge.converter import (
     ConversionPlan,
+    DuplicateDestinationsError,
     ExistingCopiesError,
     ExistingCopyError,
     convert_batch,
     convert_skill,
+    duplicate_destinations,
     plan_batch,
     plan_skill,
     preflight_existing,
@@ -1808,6 +1810,10 @@ def convert_cmd(
     A run over a tree checks every destination before writing any of them, so
     when one skill would be replaced none of them is converted: the run would
     otherwise leave the skills before it converted and the rest not.
+
+    Two skills that share a name convert into one folder, where the second
+    would replace the first: the run refuses that too, and `--force` does not
+    change it, because the copy replaced is one the run just wrote.
     """
     load_exporters()
     formats = [_parse_format(t) for t in targets]
@@ -1828,6 +1834,19 @@ def convert_cmd(
         exporter = get_exporter(fmt)
         fmt_out = base_out if len(formats) == 1 else base_out / fmt.value
         placements.append((fmt, fmt_out / exporter.default_output_subdir))
+
+    if not dry_run:
+        # Two skills with one name convert into the same folder, where the
+        # second would replace the first without a word; --force cannot pick
+        # one of them, so the run refuses instead of losing one silently.
+        clashes = [
+            clash
+            for _fmt, fmt_out in placements
+            for clash in duplicate_destinations(skill_dirs, fmt_out)
+        ]
+        if clashes:
+            _print_refusals(DuplicateDestinationsError(clashes))
+            raise SystemExit(1)
 
     if not dry_run and not force:
         # Every destination before any of them is written: refusing only when
@@ -1931,6 +1950,10 @@ def reverse_cmd(
     `--dry-run` lists the files each conversion would write, and the folder it
     would write them in, without writing anything; a copy a run would refuse
     is named with the `--force` that would replace it.
+
+    Two skills that share a name convert into one folder, where the second
+    would replace the first: the run refuses that too, and `--force` does not
+    change it.
     """
     src_fmt = _parse_format(source_format)
     tgt_fmt = _parse_format(target_format)
@@ -1989,7 +2012,11 @@ def reverse_cmd(
                 validate=not no_validate,
                 protect_existing=not force,
             )
-    except (ExistingCopyError, ExistingCopiesError) as exc:
+    except (
+        ExistingCopyError,
+        ExistingCopiesError,
+        DuplicateDestinationsError,
+    ) as exc:
         _print_refusals(exc)
         raise SystemExit(1) from exc
 
@@ -2325,6 +2352,10 @@ def batch_cmd(
     `--dry-run` lists what each conversion would write, and the folder it would
     write it in, without writing anything; a copy a run would refuse is named
     with the `--force` that would replace it.
+
+    Two skills that share a name convert into one folder, where the second
+    would replace the first: the run refuses that too, and `--force` does not
+    change it.
     """
     load_exporters()
     if all_agents:
@@ -2343,7 +2374,11 @@ def batch_cmd(
         results = convert_batch(
             source_root, formats, output, protect_existing=not force
         )
-    except (ExistingCopyError, ExistingCopiesError) as exc:
+    except (
+        ExistingCopyError,
+        ExistingCopiesError,
+        DuplicateDestinationsError,
+    ) as exc:
         _print_refusals(exc)
         raise SystemExit(1) from exc
     _print_results(results)

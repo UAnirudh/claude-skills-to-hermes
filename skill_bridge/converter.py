@@ -314,6 +314,77 @@ def preflight_existing(
     return found
 
 
+@dataclass(frozen=True)
+class DestinationClash:
+    """Source skills whose copies would land in the same target folder.
+
+    A conversion names its copy after the skill, so two skills that share a
+    name — one per subdirectory of a tree — plan the same folder, where the
+    second conversion replaces the one before it without a word.
+    """
+
+    path: Path
+    skills: list[Path]
+
+
+class DuplicateDestinationError(RuntimeError):
+    """Two source skills convert to one folder, so one would replace the other.
+
+    ``--force`` does not help here: the copy being replaced is one the same
+    run wrote a moment earlier, not somebody's work, so nothing deliberate
+    could mean it.
+    """
+
+    def __init__(self, clash: DestinationClash) -> None:
+        self.clash = clash
+        names = [str(path) for path in clash.skills]
+        joined = ", ".join(names[:-1]) + f" and {names[-1]}"
+        what = "both convert" if len(names) == 2 else "all convert"
+        super().__init__(
+            f"{joined} {what} to the same folder ({clash.path})"
+        )
+
+
+class DuplicateDestinationsError(RuntimeError):
+    """A run over a tree would overwrite a conversion it wrote itself.
+
+    Every folder more than one skill lands in is checked before any of them is
+    written, so the tree is left as it was rather than converted up to the
+    second skill with that name. Each line is the message a
+    ``DuplicateDestinationError`` carries for one folder.
+    """
+
+    def __init__(self, clashes: list[DestinationClash]) -> None:
+        self.clashes = list(clashes)
+        super().__init__(
+            "\n".join(str(DuplicateDestinationError(c)) for c in self.clashes)
+        )
+
+
+def duplicate_destinations(
+    skill_dirs: list[Path],
+    output_root: Path,
+) -> list[DestinationClash]:
+    """Every folder more than one of ``skill_dirs`` would be written to.
+
+    The destination is the one ``convert_skill`` renames into place —
+    ``output_root`` plus the exporter's name for the skill — so a run over a
+    tree refuses before it writes, instead of converting the first skill and
+    then quietly replacing it with the next one that shares its name.
+    """
+    if len(skill_dirs) < 2:
+        return []
+    found: dict[Path, list[Path]] = {}
+    for skill_dir in skill_dirs:
+        name = slugify_name(load_skill(skill_dir).name)
+        found.setdefault(output_root / name, []).append(skill_dir)
+    return [
+        DestinationClash(path=path, skills=dirs)
+        for path, dirs in found.items()
+        if len(dirs) > 1
+    ]
+
+
 def _batch_destinations(
     source_root: Path,
     target_formats: list[AgentFormat],
@@ -365,6 +436,13 @@ def convert_batch(
     skills, placements = _batch_destinations(
         source_root, target_formats, output_base
     )
+    clashes = [
+        clash
+        for _fmt, out in placements
+        for clash in duplicate_destinations(skills, out)
+    ]
+    if clashes:
+        raise DuplicateDestinationsError(clashes)
     if protect_existing:
         # Every destination of every format before any of them is written, so
         # a refusal leaves the whole tree as it was rather than half done.

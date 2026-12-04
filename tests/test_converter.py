@@ -593,6 +593,73 @@ def test_batch_checks_every_destination_before_writing_any(tmp_path):
     assert "# Mine" in (late / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _two_skills_with_one_name(root: Path) -> Path:
+    """A tree whose two subdirectories both call their skill ``code-review``."""
+    for folder in ("a", "b"):
+        skill = root / folder
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: code-review\ndescription: One of two copies.\n---\n\n"
+            f"# From {folder}\n",
+            encoding="utf-8",
+        )
+    return root
+
+
+def test_convert_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = _two_skills_with_one_name(tmp_path / "src")
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        main, ["convert", str(src), "--to", "hermes", "--output", str(out)]
+    )
+
+    assert result.exit_code == 1, result.output
+    # Rich folds the long line, so compare on the text without its spacing.
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    # Refused before writing: the second would replace the first.
+    assert not (out / ".hermes" / "skills" / "code-review").exists()
+
+
+def test_batch_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = _two_skills_with_one_name(tmp_path / "src")
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        main,
+        ["batch", str(src), "--to", "hermes", "-o", str(out), "--force"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    # --force cannot pick one of them, so nothing is converted.
+    assert not (out / "hermes" / ".hermes" / "skills" / "code-review").exists()
+
+
+def test_reverse_refuses_two_skills_that_land_in_one_folder(tmp_path):
+    src = _two_skills_with_one_name(tmp_path / "hermes")
+    tgt = tmp_path / "claude"
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "reverse",
+            "--from",
+            "hermes",
+            "--to",
+            "claude-code",
+            "--from-path",
+            str(src),
+            "--to-path",
+            str(tgt),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    assert not (tgt / "code-review").exists()
+
+
 def test_reverse_dry_run_reports_the_files_without_writing(tmp_path):
     src = tmp_path / "hermes" / "code-review"
     src.mkdir(parents=True)

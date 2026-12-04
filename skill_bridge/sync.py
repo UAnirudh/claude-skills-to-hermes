@@ -16,8 +16,10 @@ from skill_bridge.config import BridgeConfig, SkillLocation, SyncProfile, load_c
 from skill_bridge.conflicts import conflict_files, describe_conflicts
 from skill_bridge.converter import (
     ConversionPlan,
+    DuplicateDestinationsError,
     ExistingCopiesError,
     convert_skill,
+    duplicate_destinations,
     plan_skill,
     preflight_existing,
     sweep_stale_holders,
@@ -853,6 +855,10 @@ def reverse_convert(
     )
     if noop:
         return []
+
+    clashes = duplicate_destinations(skills, dst_root)
+    if clashes:
+        raise DuplicateDestinationsError(clashes)
 
     if protect_existing:
         # Every destination before any of them is written: converting until
