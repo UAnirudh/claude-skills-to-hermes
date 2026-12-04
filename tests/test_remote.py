@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import shutil
 import subprocess
+import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -742,6 +743,62 @@ def test_a_rejected_token_is_not_printed(tmp_path, monkeypatch):
         server.server_close()
 
     assert "wrongtoken" not in str(caught.value)
+
+
+def test_a_rejected_token_fails_instead_of_asking_a_helper(tmp_path, monkeypatch):
+    """A sync fails on a rejected token; it never asks a helper to prompt."""
+    server, url = serve_auth_repo(tmp_path)
+    asked, prompted = tmp_path / "asked", tmp_path / "prompted"
+    helper = tmp_path / "helper.py"
+    # A helper standing in for Git Credential Manager, which answers a 401 by
+    # opening its own window: this one records the prompt instead, because a
+    # test cannot click a window, and exits as a helper with no credentials.
+    helper.write_text(
+        "import os, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['FAKE_HELPER_ASKED']).write_text('asked')\n"
+        "config = subprocess.run(\n"
+        "    ['git', 'config', '--get', 'credential.interactive'],\n"
+        "    capture_output=True,\n"
+        "    text=True,\n"
+        ")\n"
+        "if config.stdout.strip() != 'false':\n"
+        "    Path(os.environ['FAKE_HELPER_PROMPTED']).write_text('prompted')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_HELPER_ASKED", str(asked))
+    monkeypatch.setenv("FAKE_HELPER_PROMPTED", str(prompted))
+    # Resetting the list first drops whatever helper this machine has, so the
+    # test checks the code's own config rather than the machine's helper.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "credential.helper")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", f'!"{sys.executable}" "{helper}"')
+    out = tmp_path / "hermes"
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": url.replace("http://", "http://bot:wrongtoken@"),
+                "path": "skills",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(out)}],
+    )
+    try:
+        with pytest.raises(RemoteError) as caught:
+            run_sync("default", path)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert asked.is_file(), "the helper was never consulted"
+    assert not prompted.exists(), "the sync asked a helper to prompt"
+    assert "wrongtoken" not in str(caught.value)
+    assert not out.exists()
 
 
 def test_a_token_can_be_read_from_the_environment(tmp_path, monkeypatch):

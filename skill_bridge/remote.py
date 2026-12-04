@@ -11,8 +11,10 @@ event; and a fetch that fails falls back to the last checkout with a warning,
 because an offline laptop can still sync what it last saw.
 
 Nothing here guesses at credentials. Git is run with its terminal prompt
-disabled, so a private repository either works through the user's own ssh key
-or credential helper, or fails with a message saying so instead of hanging. A
+disabled and with credential helpers told not to ask, so a private repository
+either works through the user's own ssh key or a credential its helper already
+holds, or fails with a message saying so instead of opening a window nobody is
+there to click. A
 token written into the URL is lifted out of it when the source is parsed and
 handed to git as a header scoped to that repository, so it appears neither in
 a message that names the source nor in the checkout's own config.
@@ -254,7 +256,27 @@ def _credentials(git: GitSource) -> tuple[str, str] | None:
     return git.username or "", git.password or ""
 
 
-def _auth_env(git: GitSource) -> dict[str, str]:
+def _config_env(entries: dict[str, str]) -> dict[str, str]:
+    """Git config ``entries`` carried in the environment for one command.
+
+    A config entry set through the environment goes no further than the command
+    it was set for, and unlike a value in argv `ps` does not show it. The
+    machine's own config stays underneath: these are layered over it, after
+    any entries the environment already carries.
+    """
+    try:
+        base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError:
+        base = 0
+    env: dict[str, str] = {}
+    for offset, (key, value) in enumerate(entries.items()):
+        env[f"GIT_CONFIG_KEY_{base + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{base + offset}"] = value
+    env["GIT_CONFIG_COUNT"] = str(base + len(entries))
+    return env
+
+
+def _auth_config(git: GitSource) -> dict[str, str]:
     """Git config entries carrying ``git``'s credentials for one command.
 
     `git clone` copies a token in the URL into the checkout's own config, and
@@ -270,18 +292,8 @@ def _auth_env(git: GitSource) -> dict[str, str]:
     header = "AUTHORIZATION: basic " + base64.b64encode(secret).decode("ascii")
     parts = urlsplit(git.url)
     if parts.netloc:
-        key = f"http.{parts.scheme}://{parts.netloc}/.extraheader"
-    else:
-        key = "http.extraheader"
-    try:
-        base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
-    except ValueError:
-        base = 0
-    return {
-        f"GIT_CONFIG_KEY_{base}": key,
-        f"GIT_CONFIG_VALUE_{base}": header,
-        "GIT_CONFIG_COUNT": str(base + 1),
-    }
+        return {f"http.{parts.scheme}://{parts.netloc}/.extraheader": header}
+    return {"http.extraheader": header}
 
 
 def _run(
@@ -294,8 +306,15 @@ def _run(
             "Install git, or point the profile at a local directory instead"
         )
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    # GIT_TERMINAL_PROMPT stops git's own prompt, not a helper's: Git
+    # Credential Manager, shipped with git on Windows and macOS, answers a 401
+    # with a window of its own, and a sync would wait on a window nobody is
+    # there to click. A helper may still answer with credentials it already
+    # holds; this only says it must not ask a person.
+    config = {"credential.interactive": "false"}
     if auth is not None:
-        env.update(_auth_env(auth))
+        config.update(_auth_config(auth))
+    env.update(_config_env(config))
     try:
         proc = subprocess.run(
             ["git", *args],
