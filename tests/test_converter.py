@@ -385,7 +385,9 @@ def test_convert_dry_run_reports_the_files_without_writing(tmp_path):
     assert result.exit_code == 0, result.output
     assert "would" in result.output
     assert "SKILL.md" in result.output
-    assert str(out / ".hermes" / "skills" / "code-review") in result.output
+    # The console folds a long path across lines; the path itself is whole.
+    printed = "".join(result.output.split())
+    assert str(out / ".hermes" / "skills" / "code-review") in printed
     assert "Would write" in result.output
     assert not out.exists()
 
@@ -741,7 +743,9 @@ def test_reverse_dry_run_reports_the_files_without_writing(tmp_path):
     assert result.exit_code == 0, result.output
     assert "would" in result.output
     assert "SKILL.md" in result.output
-    assert str(tgt / "code-review") in result.output
+    # The console folds a long path across lines; the path itself is whole.
+    printed = "".join(result.output.split())
+    assert str(tgt / "code-review") in printed
     assert "Would write" in result.output
     assert not tgt.exists()
 
