@@ -34,7 +34,6 @@ from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
 from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import (
-    MARKER_FILENAME,
     bless_marker,
     is_bridge_generated,
     package_version,
@@ -42,7 +41,12 @@ from skill_bridge.provenance import (
     tree_files,
     tree_hash,
 )
-from skill_bridge.prune import git_origin, pending_fetch, recorded_source, source_disappeared
+from skill_bridge.prune import (
+    git_origin,
+    pending_fetch,
+    recorded_source,
+    source_disappeared,
+)
 from skill_bridge.sync import run_prune, run_sync
 
 STALE = "stale"
@@ -214,8 +218,10 @@ def _difference(
             return None
         return (
             EDITED,
-            f"{_describe_difference(differences)}; "
-            "no fingerprints to say which side changed",
+            (
+                f"{_describe_difference(differences)}; "
+                "no fingerprints to say which side changed"
+            ),
             differences,
         )
 

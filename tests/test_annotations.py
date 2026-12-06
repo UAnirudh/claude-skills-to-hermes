@@ -83,8 +83,10 @@ def test_a_finding_points_at_the_line_that_differs():
     )
 
     assert annotation_lines(document) == [
-        "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=7::"
-        "demo (hermes): source changed since this copy was converted"
+        (
+            "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=7::"
+            "demo (hermes): source changed since this copy was converted"
+        )
     ]
 
 
@@ -117,8 +119,10 @@ def test_a_finding_without_files_falls_back_to_the_copy_skill_md():
     document = report(finding("stale", "source directory was deleted or renamed"))
 
     assert annotation_lines(document) == [
-        "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=1::"
-        "demo (hermes): source directory was deleted or renamed"
+        (
+            "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=1::"
+            "demo (hermes): source directory was deleted or renamed"
+        )
     ]
 
 
@@ -153,8 +157,10 @@ def test_newlines_percent_signs_and_path_separators_are_escaped():
     )
 
     assert lines == [
-        "::warning file=C%3A/a%2Cb%3Ac/SKILL.md,line=2::"
-        "demo (hermes): 50%25 done%0D%0Asecond line"
+        (
+            "::warning file=C%3A/a%2Cb%3Ac/SKILL.md,line=2::"
+            "demo (hermes): 50%25 done%0D%0Asecond line"
+        )
     ]
 
 
@@ -249,8 +255,10 @@ def test_a_real_doctor_report_points_at_the_edited_line(tmp_path):
         }
     ]
     assert annotation_lines(payload) == [
-        f"::warning file={escape_property(str(copy))},line={len(original)}::"
-        "demo (hermes): edited by hand since it was written"
+        (
+            f"::warning file={escape_property(str(copy))},line={len(original)}::"
+            "demo (hermes): edited by hand since it was written"
+        )
     ]
 
 
@@ -294,8 +302,10 @@ def test_a_check_finding_is_annotated_at_its_own_line():
     lines = annotation_lines(check_report(check_finding(line=3)))
 
     assert lines == [
-        "::error file=C%3A/t/skills/demo/SKILL.md,line=3::"
-        "description must be a single line"
+        (
+            "::error file=C%3A/t/skills/demo/SKILL.md,line=3::"
+            "description must be a single line"
+        )
     ]
 
 

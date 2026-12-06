@@ -104,9 +104,7 @@ def is_safe(segment: str, expression: ast.expr) -> bool:
     # skill, a path or a config is a field access and has to be escaped.
     if isinstance(expression, ast.Name):
         return True
-    if isinstance(expression, ast.Attribute) and expression.attr in SAFE_FIELDS:
-        return True
-    return False
+    return isinstance(expression, ast.Attribute) and expression.attr in SAFE_FIELDS
 
 
 def unsafe_expressions(source: str) -> list[str]:

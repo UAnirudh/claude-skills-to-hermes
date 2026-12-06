@@ -11,8 +11,8 @@ from skill_bridge import agent_paths, cli
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main
 from skill_bridge.config import load_config
-from skill_bridge.parser import find_skills
 from skill_bridge.models import AgentFormat
+from skill_bridge.parser import find_skills
 from skill_bridge.sync import run_sync
 
 

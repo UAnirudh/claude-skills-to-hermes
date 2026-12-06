@@ -16,13 +16,13 @@ from rich.table import Table
 
 from skill_bridge import checks
 from skill_bridge.adopt import AdoptReport, run_adopt
-from skill_bridge.annotations import annotations as annotation_lines
-from skill_bridge.annotations import sarif as sarif_log
 from skill_bridge.agent_paths import (
     detect_installed_agents,
     global_skill_root,
     resolve_skill_path,
 )
+from skill_bridge.annotations import annotations as annotation_lines
+from skill_bridge.annotations import sarif as sarif_log
 from skill_bridge.compat import lossy_fields
 from skill_bridge.config import (
     DEFAULT_CONFIG_NAME,
@@ -48,15 +48,14 @@ from skill_bridge.converter import (
     plan_skill,
     preflight_existing,
 )
-from skill_bridge.diff import diff_profile, render as render_diff
-from skill_bridge.lint import lint_matrix, lint_skill
-from skill_bridge.locking import DEFAULT_LOCK_WAIT, LockTimeout
+from skill_bridge.diff import diff_profile
+from skill_bridge.diff import render as render_diff
 from skill_bridge.doctor import (
     CONFLICTED,
     EDITED,
     LOSSY,
-    OUTDATED,
     OUT_OF_SYNC,
+    OUTDATED,
     STALE,
     UNFETCHED,
     DoctorReport,
@@ -70,10 +69,12 @@ from skill_bridge.doctor import (
     report_to_dict,
 )
 from skill_bridge.formats.base import all_exporters, get_exporter, load_exporters
+from skill_bridge.lint import lint_matrix, lint_skill
+from skill_bridge.locking import DEFAULT_LOCK_WAIT, LockTimeout
 from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
-from skill_bridge.prune import RemovalPlan, RemovalItem, apply_removals, plan_removals
+from skill_bridge.prune import RemovalItem, RemovalPlan, apply_removals, plan_removals
 from skill_bridge.remote import RemoteError, checkout
 from skill_bridge.sync import (
     newest_copy,
@@ -429,7 +430,6 @@ def list_formats_cmd() -> None:
 
     for exporter in sorted(all_exporters(), key=lambda e: e.format_id.value):
         fmt = exporter.format_id
-        global_path = exporter.global_skill_subdir or exporter.default_output_subdir
         table.add_row(
             fmt.value,
             escape(exporter.display_name),

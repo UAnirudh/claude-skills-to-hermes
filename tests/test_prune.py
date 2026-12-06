@@ -13,8 +13,7 @@ from pathlib import Path
 import yaml
 from click.testing import CliRunner
 
-from skill_bridge import agent_paths
-from skill_bridge import cli
+from skill_bridge import agent_paths, cli
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main
 from skill_bridge.config import (
@@ -25,8 +24,8 @@ from skill_bridge.config import (
     save_config,
 )
 from skill_bridge.models import AgentFormat
-from skill_bridge.prune import plan_removals, source_disappeared
 from skill_bridge.provenance import write_marker
+from skill_bridge.prune import plan_removals, source_disappeared
 from skill_bridge.sync import collect_source_skills, run_prune, run_sync
 
 

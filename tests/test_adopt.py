@@ -6,8 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from skill_bridge import agent_paths
-from skill_bridge import cli
+from skill_bridge import agent_paths, cli
 from skill_bridge.adopt import plan_adopt, run_adopt, source_roots
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main

@@ -13,7 +13,8 @@ REPO = Path(__file__).resolve().parent.parent
 CLI = [str(REPO / ".venv" / "bin" / "skill-bridge")]
 
 sys.path.insert(0, str(REPO))
-from skill_bridge.parser import parse_frontmatter  # noqa: E402
+from skill_bridge.parser import parse_frontmatter
+
 ENV = {**os.environ}
 
 FORMATS = [
@@ -36,7 +37,9 @@ EXTRAS = {
 
 def run(cmd: list[str], home: Path, cwd: Path) -> subprocess.CompletedProcess:
     env = {**ENV, "HOME": str(home)}
-    return subprocess.run(cmd, env=env, cwd=cwd, text=True, capture_output=True)
+    return subprocess.run(
+        cmd, check=False, env=env, cwd=cwd, text=True, capture_output=True
+    )
 
 
 def seed_home(home: Path, project: Path) -> dict[str, Path]:

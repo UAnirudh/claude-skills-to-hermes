@@ -18,7 +18,6 @@ all 17 formats and lints every result.
 
 from __future__ import annotations
 
-import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field

@@ -29,20 +29,20 @@ from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
 from skill_bridge.merge import merge_trees
 from skill_bridge.models import AgentFormat, ConversionResult
 from skill_bridge.parser import find_skills, load_skill
+from skill_bridge.provenance import (
+    MARKER_FILENAME,
+    marker_path,
+    read_marker,
+    resolve_source,
+    tree_files,
+    tree_hash,
+)
 from skill_bridge.prune import (
     PruneOutcome,
     apply_removals,
     pending_fetch,
     plan_removals,
     source_disappeared,
-)
-from skill_bridge.provenance import (
-    MARKER_FILENAME,
-    marker_path,
-    read_marker,
-    resolve_source,
-    tree_hash,
-    tree_files,
 )
 from skill_bridge.remote import checkout, checkout_dir
 from skill_bridge.utils import slugify_name
@@ -564,7 +564,7 @@ def _merge_candidates(
     )
 
 
-def _merge_note(merged: "_ChosenCopy") -> str | None:
+def _merge_note(merged: _ChosenCopy) -> str | None:
     """What sync says about a merge: conflicts always, an unasked one too.
 
     A merge the user asked for that needed no resolution can stay quiet — they

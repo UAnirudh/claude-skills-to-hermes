@@ -46,7 +46,7 @@ def all_exporters() -> list[FormatExporter]:
 
 def load_exporters() -> None:
     """Import all exporter modules to populate registry."""
-    from skill_bridge.formats import (  # noqa: F401
+    from skill_bridge.formats import (
         amp,
         claude_code,
         cline,

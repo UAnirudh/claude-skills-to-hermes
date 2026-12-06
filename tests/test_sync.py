@@ -7,15 +7,15 @@ from click.testing import CliRunner
 
 from skill_bridge.agent_paths import global_skill_root, resolve_skill_path
 from skill_bridge.cli import main
-from skill_bridge.converter import DuplicateDestinationsError
 from skill_bridge.config import (
     SkillLocation,
     SyncProfile,
     auto_import_config,
     init_config_interactive,
-    save_config,
     load_config,
+    save_config,
 )
+from skill_bridge.converter import DuplicateDestinationsError
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import (
     MARKER_FILENAME,
@@ -1092,8 +1092,8 @@ def test_a_resolved_conflict_is_merged_with_other_harness_edits(tmp_path):
 
     sync_profile(SyncProfile(name="fan-out", sources=locations, targets=locations))
 
-    for name in roots:
-        synced = (roots[name] / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    for root in roots.values():
+        synced = (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
         assert "First paragraph, resolved in Claude Code." in synced
         assert "Third paragraph, edited later in Codex." in synced
         assert "<<<<<<<" not in synced

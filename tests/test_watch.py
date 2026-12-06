@@ -58,7 +58,7 @@ class FakeObserver:
         self.joined = False
         self.alive = True
 
-    def schedule(self, handler, path, recursive=False):  # noqa: ARG002
+    def schedule(self, handler, path, recursive=False):
         self.scheduled.append(path)
         return path
 

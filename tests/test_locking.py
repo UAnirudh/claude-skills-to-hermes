@@ -105,9 +105,8 @@ def test_a_nested_run_passes_straight_through(tmp_path):
     """doctor --fix prunes and then syncs while holding one lock."""
     path = tmp_path / ".skill-bridge.lock"
 
-    with exclusive_run(path, wait=0):
-        with exclusive_run(path, wait=0):
-            acquired = True
+    with exclusive_run(path, wait=0), exclusive_run(path, wait=0):
+        acquired = True
 
     assert acquired
 

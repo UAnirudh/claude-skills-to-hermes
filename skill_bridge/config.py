@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from skill_bridge.agent_paths import expand_path, global_skill_root, resolve_skill_path
+from skill_bridge.agent_paths import global_skill_root, resolve_skill_path
 from skill_bridge.models import AgentFormat
 from skill_bridge.remote import GitSource
 

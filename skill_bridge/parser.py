@@ -10,7 +10,6 @@ import yaml
 
 from skill_bridge.models import AgentFormat, SkillBundle
 
-
 FRONTMATTER_RE = re.compile(
     r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n?",
     re.DOTALL,
@@ -39,7 +38,9 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     body = text[match.end() :]
     data = yaml.safe_load(raw_yaml) or {}
     if not isinstance(data, dict):
-        raise ValueError("SKILL.md frontmatter must be a YAML mapping")
+        # A malformed file, not a bad argument: callers report a ValueError
+        # from a file the same way they report unreadable YAML.
+        raise ValueError("SKILL.md frontmatter must be a YAML mapping")  # noqa: TRY004
     return data, body
 
 

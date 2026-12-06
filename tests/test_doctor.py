@@ -15,8 +15,7 @@ from pathlib import Path
 import yaml
 from click.testing import CliRunner
 
-from skill_bridge import cache
-from skill_bridge import cli
+from skill_bridge import cache, cli
 from skill_bridge.cli import main
 from skill_bridge.config import SkillLocation
 from skill_bridge.doctor import (
@@ -341,7 +340,7 @@ def test_fix_never_overwrites_a_copy_that_is_both_edited_and_behind(tmp_path):
     )
 
     report = diagnose(hermes(target))
-    result = CliRunner().invoke(main, ["doctor", "--config", str(config), "--fix"])
+    CliRunner().invoke(main, ["doctor", "--config", str(config), "--fix"])
 
     assert [finding.kind for finding in report.findings] == [EDITED]
     assert "source changed too" in report.findings[0].detail
