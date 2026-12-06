@@ -182,11 +182,20 @@ jobs:
           # A copy whose source still exists, and the hand-written skill, stay.
           test -f ".hermes/skills/keep/SKILL.md"
           test -f ".hermes/skills/handwritten/SKILL.md"
-          # --dry-run is only meaningful together with --prune.
-          if skill-bridge sync --dry-run 2>/dev/null; then
-            echo "sync --dry-run without --prune was accepted"
+          # --dry-run alone reports the sync and plans no removal: deleting a
+          # copy still needs --prune, so the copy that stays is left alone.
+          skill-bridge sync --dry-run > dry-run-sync.txt
+          grep -q "Dry run: nothing is written" dry-run-sync.txt
+          grep -q "would keep -> hermes" dry-run-sync.txt
+          grep -q "Would write 1 conversion(s)" dry-run-sync.txt
+          if grep -q "Would prune" dry-run-sync.txt; then
+            echo "sync --dry-run without --prune planned a removal"
             exit 1
           fi
+          test -f ".hermes/skills/keep/SKILL.md" || {
+            echo "sync --dry-run without --prune removed a skill"
+            exit 1
+          }
           # uninstall clears the generated copy and still spares the native one.
           skill-bridge uninstall --harness hermes --scope project > uninstall.txt
           test ! -d ".hermes/skills/keep" || { echo "uninstall kept a generated copy"; exit 1; }
