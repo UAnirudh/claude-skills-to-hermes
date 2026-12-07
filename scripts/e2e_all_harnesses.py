@@ -10,7 +10,9 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-CLI = [str(REPO / ".venv" / "bin" / "skill-bridge")]
+# Run the CLI through this interpreter: the console script sits in .venv/bin on
+# POSIX and .venv/Scripts on Windows, and `python -m` is the same command on both.
+CLI = [sys.executable, "-m", "skill_bridge"]
 
 sys.path.insert(0, str(REPO))
 from skill_bridge.parser import parse_frontmatter
@@ -49,7 +51,9 @@ EXTRAS = {
 
 
 def run(cmd: list[str], home: Path, cwd: Path) -> subprocess.CompletedProcess:
-    env = {**ENV, "HOME": str(home)}
+    # Python resolves the home directory from USERPROFILE on Windows and from
+    # HOME everywhere else, so both have to point at the temporary home.
+    env = {**ENV, "HOME": str(home), "USERPROFILE": str(home)}
     return subprocess.run(
         cmd, check=False, env=env, cwd=cwd, text=True, capture_output=True
     )
