@@ -29,6 +29,11 @@ dependencies = [
   "click>=8.1",
 ]
 
+[project.urls]
+Homepage = "https://github.com/UAnirudh/claude-skills-to-hermes"
+Repository = "https://github.com/UAnirudh/claude-skills-to-hermes"
+Issues = "https://github.com/UAnirudh/claude-skills-to-hermes/issues"
+
 [project.optional-dependencies]
 watch = [
   "watchdog>=4.0",

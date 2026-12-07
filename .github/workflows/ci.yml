@@ -739,3 +739,38 @@ jobs:
           grep -q "## Follow-up" "$home/.hermes/skills/demo2/SKILL.md"
           skill-bridge install --harness devin --from claude-code --from gemini
           test -f "$home/.config/devin/skills/demo/SKILL.md"
+
+  # CI installs the project editable, which never touches what
+  # `pip install skill-bridge` actually downloads. Build both artifacts, check
+  # the metadata renders, then install the wheel into an empty environment and
+  # run the commands a new user runs first — a module or entry point missing
+  # from the package fails here instead of after a release.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      - name: Install the wheel and run it
+        run: |
+          python -m venv "$RUNNER_TEMP/pkg"
+          bin="$RUNNER_TEMP/pkg/bin"
+          "$bin/python" -m pip install dist/*.whl
+          "$bin/skill-bridge" --version
+          "$bin/skill-bridge" list-formats
+          "$bin/skill-bridge" validate examples/source-claude-code/code-review
+          "$bin/skill-bridge" convert examples/source-claude-code/code-review \
+            --to hermes --to cursor -o "$RUNNER_TEMP/out"
+          test -f "$RUNNER_TEMP/out/hermes/.hermes/skills/code-review/SKILL.md"
+          test -f "$RUNNER_TEMP/out/cursor/.cursor/skills/code-review/SKILL.md"
