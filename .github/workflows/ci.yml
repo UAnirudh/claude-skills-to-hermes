@@ -718,13 +718,19 @@ jobs:
 
       # Global-scope import plus the auto-import profile that `install` writes:
       # `sync` must refresh from the harnesses detected at install time.
+      # Windows resolves the home directory from USERPROFILE, not HOME, so the
+      # temp home goes into both; it is converted to a native path first because
+      # bash's /tmp home is not a path `Path.home()` can resolve on that drive.
       - name: Smoke test install profile and sync
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           home="$(mktemp -d)"
           project="$(mktemp -d)"
-          export HOME="$home"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            home="$(cygpath -w "$home")"
+            project="$(cygpath -w "$project")"
+          fi
+          export HOME="$home" USERPROFILE="$home"
           mkdir -p "$home/.claude/skills/demo" "$home/.gemini/skills/demo2"
           printf -- '---\nname: demo\ndescription: Demo skill for the CI import smoke test.\n---\n\n# Demo\n' \
             > "$home/.claude/skills/demo/SKILL.md"
