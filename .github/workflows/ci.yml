@@ -84,6 +84,14 @@ jobs:
             test -f "$expected" || { echo "missing $expected"; exit 1; }
           done
 
+      # The smoke steps above cover one harness pair at a time. This gives a
+      # machine every harness, seeds each with a skill authored for it, then
+      # installs into all of them: every one has to pick up the other fifteen
+      # and leave its own hand-written skill alone.
+      - name: Smoke test every harness at once
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
+        run: python scripts/e2e_all_harnesses.py
+
       # Every exporter is checked against the format it writes: fields another
       # harness reads stay out of the top level, allowed-tools keeps the shape
       # that harness documents, and Hermes keeps its section and block.
