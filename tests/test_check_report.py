@@ -30,14 +30,7 @@ GOOD = (
 BROKEN = "---\nname: Broken\n---\n\n# Broken\n\nBody paragraph.\n"
 
 #: A short description is a warning; `description:` sits on line 3.
-SHORT = (
-    "---\n"
-    "name: demo\n"
-    "description: Too short.\n"
-    "---\n\n"
-    "# Demo\n\n"
-    "Body paragraph.\n"
-)
+SHORT = "---\nname: demo\ndescription: Too short.\n---\n\n# Demo\n\nBody paragraph.\n"
 
 #: `allowed-tools:` sits on line 4 and Codex cannot express it.
 LOSSY = (

@@ -35,6 +35,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[all]"
 
+      # Linting and formatting are part of a green build: `ruff check` catches
+      # the mistakes it can prove, and `--check` fails on a file the formatter
+      # would rewrite, so a local `ruff format .` is all a contributor needs.
+      - name: Lint
+        run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .
+
       - name: Run tests
         run: pytest -q --cov=skill_bridge --cov-report=term-missing
 

@@ -28,7 +28,9 @@ class SkillLocation:
     git: GitSource | None = None
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | str, project: Path | None = None) -> SkillLocation:
+    def from_dict(
+        cls, data: dict[str, Any] | str, project: Path | None = None
+    ) -> SkillLocation:
         if isinstance(data, str):
             data = {"format": data}
         fmt = AgentFormat.from_string(str(data["format"]))
@@ -56,7 +58,11 @@ class SkillLocation:
 
     def describe(self) -> str:
         """How this location is named in messages and profile headers."""
-        return f"{self.format.value}:{self.git.label}" if self.git else f"{self.format.value}:{self.path}"
+        return (
+            f"{self.format.value}:{self.git.label}"
+            if self.git
+            else f"{self.format.value}:{self.path}"
+        )
 
 
 @dataclass
@@ -72,7 +78,9 @@ class SyncProfile:
     validate: bool = True
 
     @classmethod
-    def from_dict(cls, name: str, data: dict[str, Any], project: Path | None = None) -> SyncProfile:
+    def from_dict(
+        cls, name: str, data: dict[str, Any], project: Path | None = None
+    ) -> SyncProfile:
         raw_sources = data.get("sources")
         sources: list[SkillLocation] = []
         auto_sources = False
@@ -82,7 +90,9 @@ class SyncProfile:
             else:
                 sources = [SkillLocation.from_dict(raw_sources, project=project)]
         elif isinstance(raw_sources, list):
-            sources = [SkillLocation.from_dict(item, project=project) for item in raw_sources]
+            sources = [
+                SkillLocation.from_dict(item, project=project) for item in raw_sources
+            ]
 
         source = (
             SkillLocation.from_dict(data["source"], project=project)
@@ -130,9 +140,21 @@ def default_config(project: Path | None = None) -> BridgeConfig:
         scope="global",
     )
     targets = [
-        SkillLocation(format=AgentFormat.HERMES, path=global_skill_root(AgentFormat.HERMES), scope="global"),
-        SkillLocation(format=AgentFormat.CODEX, path=global_skill_root(AgentFormat.CODEX), scope="global"),
-        SkillLocation(format=AgentFormat.CURSOR, path=global_skill_root(AgentFormat.CURSOR), scope="global"),
+        SkillLocation(
+            format=AgentFormat.HERMES,
+            path=global_skill_root(AgentFormat.HERMES),
+            scope="global",
+        ),
+        SkillLocation(
+            format=AgentFormat.CODEX,
+            path=global_skill_root(AgentFormat.CODEX),
+            scope="global",
+        ),
+        SkillLocation(
+            format=AgentFormat.CURSOR,
+            path=global_skill_root(AgentFormat.CURSOR),
+            scope="global",
+        ),
     ]
     profile = SyncProfile(name="default", source=source, targets=targets)
     return BridgeConfig(profiles={"default": profile}, default_profile="default")
@@ -145,7 +167,11 @@ def _dedupe_locations(locations: Iterable[SkillLocation]) -> list[SkillLocation]
     for loc in locations:
         # A git source has no directory until it is checked out, so its
         # identity is the repository and ref rather than a placeholder path.
-        key = f"git:{loc.git.url}#{loc.git.ref}" if loc.git else os.path.realpath(loc.path)
+        key = (
+            f"git:{loc.git.url}#{loc.git.ref}"
+            if loc.git
+            else os.path.realpath(loc.path)
+        )
         if key in seen:
             continue
         seen.add(key)
@@ -239,7 +265,9 @@ def auto_import_config(
         watch=True,
         validate=True,
     )
-    return BridgeConfig(profiles={"auto-import": profile}, default_profile="auto-import")
+    return BridgeConfig(
+        profiles={"auto-import": profile}, default_profile="auto-import"
+    )
 
 
 def update_auto_import_config(
@@ -299,9 +327,7 @@ def _portable_path(path: Path, base: Path | None) -> str:
     return str(path)
 
 
-def config_to_dict(
-    config: BridgeConfig, *, base: Path | None = None
-) -> dict[str, Any]:
+def config_to_dict(config: BridgeConfig, *, base: Path | None = None) -> dict[str, Any]:
     def loc_dict(loc: SkillLocation) -> dict[str, Any]:
         d: dict[str, Any] = {"format": loc.format.value}
         if loc.git is not None:
@@ -393,9 +419,7 @@ def load_config(path: Path | None = None, project: Path | None = None) -> Bridge
                 config_path=candidate,
             )
             return cfg
-    raise FileNotFoundError(
-        f"No {DEFAULT_CONFIG_NAME} found. Run: skill-bridge init"
-    )
+    raise FileNotFoundError(f"No {DEFAULT_CONFIG_NAME} found. Run: skill-bridge init")
 
 
 @dataclass
@@ -491,9 +515,12 @@ def init_config_interactive(
         AgentFormat.CURSOR,
     ]
 
-    source = SkillLocation(format=src_fmt, path=global_skill_root(src_fmt), scope="global")
+    source = SkillLocation(
+        format=src_fmt, path=global_skill_root(src_fmt), scope="global"
+    )
     targets = [
-        SkillLocation(format=f, path=global_skill_root(f), scope="global") for f in tgt_fmts
+        SkillLocation(format=f, path=global_skill_root(f), scope="global")
+        for f in tgt_fmts
     ]
     profile = SyncProfile(name="default", source=source, targets=targets)
     return BridgeConfig(profiles={"default": profile}, default_profile="default")

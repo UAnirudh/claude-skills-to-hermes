@@ -235,7 +235,9 @@ def _entries(root: Path) -> list[Path]:
         return [
             path
             for path in root.iterdir()
-            if path.is_dir() and not path.name.startswith(".") and _entry_name(path.name)
+            if path.is_dir()
+            and not path.name.startswith(".")
+            and _entry_name(path.name)
         ]
     except OSError:
         return []

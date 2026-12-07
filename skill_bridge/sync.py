@@ -576,9 +576,7 @@ def _merge_note(merged: _ChosenCopy) -> str | None:
     # is converted into — not the folder either source happened to live in.
     name = _folder_name(merged.skill_dir)
     if merged.conflicts:
-        details = "; ".join(
-            f"{file}: {why}" for file, why in merged.conflicts.items()
-        )
+        details = "; ".join(f"{file}: {why}" for file, why in merged.conflicts.items())
         return f"'{name}' merged from {merged.describe()} — {details}"
     if merged.implicit_merge:
         return (
@@ -734,9 +732,7 @@ def collect_source_entries(
         # first candidate, so nothing is picked here — the one choice below is
         # the only one, and only ``merge`` re-picks it.
         combining = merge or (
-            pick is None
-            and len(candidates) > 1
-            and merge_written(candidates[0][1])
+            pick is None and len(candidates) > 1 and merge_written(candidates[0][1])
         )
         why_not: str | None = None
         if combining and len(candidates) > 1:
@@ -1003,9 +999,7 @@ def sync_skill_from(
             return _refused_copy(skill_dir, found, profile)
     origin = _git_origin(location, skill_dir)
     results: list[ConversionResult] = []
-    for target in _write_targets(
-        profile, location, skill_dir, provenance=provenance
-    ):
+    for target in _write_targets(profile, location, skill_dir, provenance=provenance):
         results.append(
             convert_skill(
                 skill_dir,

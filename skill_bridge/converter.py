@@ -93,7 +93,9 @@ def _validation_warnings(bundle: SkillBundle, validate: bool) -> list[str]:
     if not validate:
         return []
     report = validate_skill(bundle, strict_dir_name=False)
-    return [f"[{issue.level}] {issue.field}: {issue.message}" for issue in report.issues]
+    return [
+        f"[{issue.level}] {issue.field}: {issue.message}" for issue in report.issues
+    ]
 
 
 def convert_skill(
@@ -340,9 +342,7 @@ class DuplicateDestinationError(RuntimeError):
         names = [str(path) for path in clash.skills]
         joined = ", ".join(names[:-1]) + f" and {names[-1]}"
         what = "both convert" if len(names) == 2 else "all convert"
-        super().__init__(
-            f"{joined} {what} to the same folder ({clash.path})"
-        )
+        super().__init__(f"{joined} {what} to the same folder ({clash.path})")
 
 
 class DuplicateDestinationsError(RuntimeError):
@@ -442,9 +442,7 @@ def convert_batch(
     protect_existing: bool = False,
 ) -> list[ConversionResult]:
     """Convert a whole tree; ``protect_existing`` refuses rather than replaces."""
-    skills, placements = _batch_destinations(
-        source_root, target_formats, output_base
-    )
+    skills, placements = _batch_destinations(source_root, target_formats, output_base)
     clashes = [
         clash
         for _fmt, out in placements

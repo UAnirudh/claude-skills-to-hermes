@@ -41,17 +41,13 @@ def make_project(root: Path) -> SyncProfile:
         name="test",
         source=SkillLocation(format=AgentFormat.GENERIC, path=source),
         targets=[
-            SkillLocation(
-                format=AgentFormat.HERMES, path=root / ".hermes" / "skills"
-            )
+            SkillLocation(format=AgentFormat.HERMES, path=root / ".hermes" / "skills")
         ],
     )
 
 
 def hermes(root: Path) -> list[SkillLocation]:
-    return [
-        SkillLocation(format=AgentFormat.HERMES, path=root / ".hermes" / "skills")
-    ]
+    return [SkillLocation(format=AgentFormat.HERMES, path=root / ".hermes" / "skills")]
 
 
 def test_the_marker_records_where_the_source_sat_in_the_tree(tmp_path):

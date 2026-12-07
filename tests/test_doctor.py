@@ -113,9 +113,7 @@ def test_doctor_reports_a_stale_copy_and_strict_fails(tmp_path):
     assert reported.exit_code == 0, reported.output
     assert "Source gone" in reported.output
 
-    strict = CliRunner().invoke(
-        main, ["doctor", "--config", str(config), "--strict"]
-    )
+    strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
     assert strict.exit_code == 1, strict.output
 
 
@@ -137,9 +135,7 @@ def test_doctor_reports_a_copy_that_no_longer_matches_its_source(tmp_path):
     assert [finding.kind for finding in report.findings] == [OUT_OF_SYNC]
     assert "source changed" in report.findings[0].detail
 
-    strict = CliRunner().invoke(
-        main, ["doctor", "--config", str(config), "--strict"]
-    )
+    strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
     assert strict.exit_code == 1, strict.output
     assert "Out of sync" in strict.output
 
@@ -158,9 +154,7 @@ def test_doctor_reports_lossy_fields_without_failing_strict(tmp_path):
     assert report.drift == []
 
     # Lossy is inherent to the format pair, so it never fails the drift gate.
-    strict = CliRunner().invoke(
-        main, ["doctor", "--config", str(config), "--strict"]
-    )
+    strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
 
     assert strict.exit_code == 0, strict.output
     assert "Lossy fields" in strict.output
@@ -318,9 +312,7 @@ def test_fix_refreshes_the_copy_behind_its_source_and_spares_the_edited_one(
     assert "Left 1 hand-edited" in result.output
 
     # It still needs a decision, so the gate keeps failing until one is made.
-    strict = CliRunner().invoke(
-        main, ["doctor", "--config", str(config), "--strict"]
-    )
+    strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
     assert strict.exit_code == 1, strict.output
 
 
@@ -429,9 +421,7 @@ def test_doctor_names_a_copy_still_holding_merge_conflict_markers(tmp_path):
     assert "conflicted" in strict.output
 
     payload = json.loads(
-        CliRunner()
-        .invoke(main, ["doctor", "--config", str(config), "--json"])
-        .output
+        CliRunner().invoke(main, ["doctor", "--config", str(config), "--json"]).output
     )
     assert payload["counts"]["conflicted"] == 1
     assert payload["findings"][0]["kind"] == CONFLICTED

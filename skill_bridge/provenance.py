@@ -162,9 +162,10 @@ def resolve_source(
     # When it cannot be found anywhere, the recorded path is still the answer:
     # callers check that it exists and conclude the source is gone, which is
     # what a marker with no relative path could always prove.
-    return _relocated(
-        skill_dir, str(data.get("source-rel") or ""), data.get("source-sha")
-    ) or recorded
+    return (
+        _relocated(skill_dir, str(data.get("source-rel") or ""), data.get("source-sha"))
+        or recorded
+    )
 
 
 def write_marker(

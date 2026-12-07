@@ -12,7 +12,12 @@ from skill_bridge.parser import load_skill, parse_frontmatter
 from skill_bridge.provenance import MARKER_FILENAME
 from skill_bridge.validator import validate_skill
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "source-claude-code" / "code-review"
+EXAMPLE = (
+    Path(__file__).resolve().parent.parent
+    / "examples"
+    / "source-claude-code"
+    / "code-review"
+)
 
 
 def test_parse_frontmatter():

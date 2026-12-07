@@ -77,7 +77,10 @@ def test_shared_agents_folder_is_not_copied_into_itself(home):
 
     assert report.items == []
     target_real = os.path.realpath(global_skill_root(AgentFormat.AMP))
-    assert all(os.path.realpath(root) != target_real for _, root in source_roots(AgentFormat.AMP))
+    assert all(
+        os.path.realpath(root) != target_real
+        for _, root in source_roots(AgentFormat.AMP)
+    )
 
 
 def test_duplicate_names_are_imported_once(home):
@@ -129,8 +132,12 @@ def test_cli_adopt_keeps_brackets_in_a_source_path(tmp_path, monkeypatch):
 
 
 def test_native_skill_is_protected_unless_forced(home):
-    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "protected", body="# Upstream\n")
-    native = write_skill(global_skill_root(AgentFormat.HERMES), "protected", body="# Mine\n")
+    write_skill(
+        global_skill_root(AgentFormat.CLAUDE_CODE), "protected", body="# Upstream\n"
+    )
+    native = write_skill(
+        global_skill_root(AgentFormat.HERMES), "protected", body="# Mine\n"
+    )
 
     report = run_adopt(AgentFormat.HERMES)
     assert report.count("skip") == 1
@@ -213,7 +220,9 @@ def test_project_scope_auto_import_config_targets_project(tmp_path, monkeypatch,
     assert not global_skill_root(AgentFormat.HERMES).exists()
 
 
-def test_project_scope_auto_import_config_uses_project_sources(tmp_path, monkeypatch, home):
+def test_project_scope_auto_import_config_uses_project_sources(
+    tmp_path, monkeypatch, home
+):
     project = tmp_path / "repo"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -226,7 +235,9 @@ def test_project_scope_auto_import_config_uses_project_sources(tmp_path, monkeyp
     assert profile.sources[0].path == project / ".gemini" / "skills"
 
 
-def test_reinstall_with_new_scope_moves_the_auto_import_profile(tmp_path, monkeypatch, home):
+def test_reinstall_with_new_scope_moves_the_auto_import_profile(
+    tmp_path, monkeypatch, home
+):
     """A re-run with another scope must move the profile, not keep both targets."""
     project = tmp_path / "repo"
     project.mkdir()
@@ -237,7 +248,9 @@ def test_reinstall_with_new_scope_moves_the_auto_import_profile(tmp_path, monkey
 
     first = CliRunner().invoke(main, ["install", "--harness", "hermes", "--no-sync"])
     assert first.exit_code == 0, first.output
-    assert load_config(cfg_path).get_profile(None).targets[0].path == global_skill_root(AgentFormat.HERMES)
+    assert load_config(cfg_path).get_profile(None).targets[0].path == global_skill_root(
+        AgentFormat.HERMES
+    )
 
     second = CliRunner().invoke(
         main, ["install", "--harness", "hermes", "--scope", "project", "--no-sync"]
@@ -253,7 +266,9 @@ def test_reinstall_with_new_scope_moves_the_auto_import_profile(tmp_path, monkey
     assert (project / ".hermes" / "skills" / "project-skill" / "SKILL.md").is_file()
 
 
-def test_reinstall_warns_when_config_has_no_auto_import_profile(tmp_path, monkeypatch, home):
+def test_reinstall_warns_when_config_has_no_auto_import_profile(
+    tmp_path, monkeypatch, home
+):
     project = tmp_path / "repo"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -290,7 +305,16 @@ def test_reinstall_warns_when_config_has_no_auto_import_profile(tmp_path, monkey
     assert list(loaded.profiles) == ["mine"]
 
     forced = CliRunner().invoke(
-        main, ["install", "--harness", "hermes", "--scope", "project", "--force", "--no-sync"]
+        main,
+        [
+            "install",
+            "--harness",
+            "hermes",
+            "--scope",
+            "project",
+            "--force",
+            "--no-sync",
+        ],
     )
     assert forced.exit_code == 0, forced.output
     assert list(load_config(cfg_path).profiles) == ["auto-import"]
@@ -366,7 +390,9 @@ def test_install_into_every_harness(target, home):
     report = run_adopt(target)
 
     expected = {f"from-{fmt.value}" for fmt in by_root.values()}
-    assert {item.skill_name for item in report.items if item.action == "import"} == expected
+    assert {
+        item.skill_name for item in report.items if item.action == "import"
+    } == expected
     for name in expected:
         dest = report.target_root / name
         assert (dest / "SKILL.md").is_file()

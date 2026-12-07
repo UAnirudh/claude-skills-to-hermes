@@ -353,9 +353,7 @@ class _Pass:
                 report.reused_from.add(first)
 
     @staticmethod
-    def _check_copy(
-        skill_dir: Path, target: AgentFormat, report: DoctorReport
-    ) -> None:
+    def _check_copy(skill_dir: Path, target: AgentFormat, report: DoctorReport) -> None:
         """Add this copy's findings, in the order they are worth reading."""
         if pending_fetch(skill_dir) is not None:
             origin = git_origin(skill_dir)
@@ -403,10 +401,7 @@ class _Pass:
                     "merge conflict markers left in "
                     f"{describe_conflicts(conflicts)}; resolve them, "
                     "then skill-bridge accept",
-                    [
-                        FileDifference(name, CHANGED, line)
-                        for name, line in conflicts
-                    ],
+                    [FileDifference(name, CHANGED, line) for name, line in conflicts],
                 )
             )
         else:
@@ -674,9 +669,7 @@ def report_schema() -> dict[str, object]:
                                 "required": ["name", "status", "line", "file"],
                                 "properties": {
                                     "name": {"type": "string"},
-                                    "status": {
-                                        "enum": [CHANGED, EXTRA, MISSING]
-                                    },
+                                    "status": {"enum": [CHANGED, EXTRA, MISSING]},
                                     "line": {"type": "integer", "minimum": 1},
                                     "file": {"type": "string"},
                                 },
@@ -707,9 +700,7 @@ def report_schema() -> dict[str, object]:
     }
 
 
-def _finding_dict(
-    finding: Finding, profile: str | None = None
-) -> dict[str, object]:
+def _finding_dict(finding: Finding, profile: str | None = None) -> dict[str, object]:
     """One finding as a document, with the file a CI system can annotate."""
     payload: dict[str, object] = {
         "kind": finding.kind,

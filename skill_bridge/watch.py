@@ -345,13 +345,9 @@ class SkillWatchHandler:
                 continue
             seen.add(key)
             if self.merge or merge_written(skill_dir):
-                results.extend(
-                    self._merged_skill(skill_dir, implicit=not self.merge)
-                )
+                results.extend(self._merged_skill(skill_dir, implicit=not self.merge))
             else:
-                results.extend(
-                    sync_changed_skill(self.profile, location, skill_dir)
-                )
+                results.extend(sync_changed_skill(self.profile, location, skill_dir))
         return results
 
     def should_react(self, event) -> bool:
@@ -454,8 +450,10 @@ def _sources_exist(profile: SyncProfile) -> bool:
     both leave a sync with nothing to convert, but only the first is the
     expected end state of a removal.
     """
-    locations = profile_sources(profile) if profile.auto_sources else (
-        profile.sources or ([profile.source] if profile.source else [])
+    locations = (
+        profile_sources(profile)
+        if profile.auto_sources
+        else (profile.sources or ([profile.source] if profile.source else []))
     )
     return any(location.path.is_dir() for location in locations)
 
@@ -557,9 +555,7 @@ def watch_profile(
                     # restart: re-arm the roots it names and sync what changed.
                     profile = fresh
                     if not profile.watch:
-                        raise RuntimeError(
-                            f"Profile '{profile.name}' has watch: false"
-                        )
+                        raise RuntimeError(f"Profile '{profile.name}' has watch: false")
                     handler.profile = profile
                     roots.profile = profile
                     new_roots = roots.refresh()

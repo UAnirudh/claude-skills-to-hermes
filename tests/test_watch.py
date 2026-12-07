@@ -113,7 +113,9 @@ def test_cline_has_its_own_folder_and_is_watched(home):
     assert watch.watch_roots(profile) == [global_skill_root(AgentFormat.CLINE)]
 
 
-def test_project_scope_auto_profile_watches_project_sources(home, tmp_path, monkeypatch):
+def test_project_scope_auto_profile_watches_project_sources(
+    home, tmp_path, monkeypatch
+):
     project = tmp_path / "repo"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -134,7 +136,9 @@ def test_single_source_profile_still_works(home):
             path=global_skill_root(AgentFormat.CLAUDE_CODE),
         ),
         targets=[
-            SkillLocation(format=AgentFormat.HERMES, path=global_skill_root(AgentFormat.HERMES))
+            SkillLocation(
+                format=AgentFormat.HERMES, path=global_skill_root(AgentFormat.HERMES)
+            )
         ],
     )
 
@@ -155,7 +159,9 @@ def test_watch_profile_schedules_all_auto_sources(home, monkeypatch):
     profile = auto_import_config(AgentFormat.HERMES).get_profile(None)
 
     observer = FakeObserver()
-    monkeypatch.setattr(watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer))
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
     monkeypatch.setattr(watch.time, "sleep", interrupt_sleep)
 
     watch.watch_profile(profile)
@@ -173,7 +179,9 @@ def test_watch_survives_having_no_sources_yet(home, monkeypatch):
     profile = auto_import_config(AgentFormat.HERMES).get_profile(None)
 
     observer = FakeObserver()
-    monkeypatch.setattr(watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer))
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
     monkeypatch.setattr(watch.time, "sleep", interrupt_sleep)
 
     watch.watch_profile(profile)
@@ -187,7 +195,9 @@ def test_trigger_syncs_auto_profile(home):
     profile = auto_import_config(AgentFormat.HERMES).get_profile(None)
 
     seen = []
-    handler = watch.SkillWatchHandler(profile, on_sync=lambda reason, results: seen.append(results))
+    handler = watch.SkillWatchHandler(
+        profile, on_sync=lambda reason, results: seen.append(results)
+    )
     handler.trigger("SKILL.md")
 
     assert [r.skill_name for r in seen[0]] == ["auto-skill"]
@@ -306,9 +316,7 @@ def test_watch_cli_reports_a_refused_copy_as_skipped(tmp_path, home, monkeypatch
                 "default_profile": "test",
                 "profiles": {
                     "test": {
-                        "sources": [
-                            {"format": "claude-code", "path": str(claude)}
-                        ],
+                        "sources": [{"format": "claude-code", "path": str(claude)}],
                         "targets": [
                             {
                                 "format": "hermes",
@@ -325,9 +333,7 @@ def test_watch_cli_reports_a_refused_copy_as_skipped(tmp_path, home, monkeypatch
 
     def fake_watch(**kwargs):
         """Run the one sync the watch would have run, through its callback."""
-        profile = load_config(kwargs["config_path"]).get_profile(
-            kwargs["profile_name"]
-        )
+        profile = load_config(kwargs["config_path"]).get_profile(kwargs["profile_name"])
         kwargs["on_sync"]("SKILL.md", sync_profile(profile))
 
     monkeypatch.setattr("skill_bridge.cli.watch_from_config", fake_watch)
@@ -404,7 +410,9 @@ def test_watch_says_when_it_combines_a_merge_written_copy(home):
         path.write_text(text.replace(old, new), encoding="utf-8")
 
     # A merge with nothing to resolve, so both copies say a merge wrote them.
-    edit(claude_skill, "First paragraph of the body.", "First paragraph, in Claude Code.")
+    edit(
+        claude_skill, "First paragraph of the body.", "First paragraph, in Claude Code."
+    )
     edit(hermes_skill, "Third paragraph of the body.", "Third paragraph, in Hermes.")
     watch.SkillWatchHandler(profile, debounce_seconds=0.0, merge=True).trigger(
         "SKILL.md", changed_paths=[claude_skill]
@@ -415,7 +423,9 @@ def test_watch_says_when_it_combines_a_merge_written_copy(home):
         "Second paragraph of the body.",
         "Second paragraph, later in Claude Code.",
     )
-    edit(hermes_skill, "description: origin copy", "description: hermes after the merge")
+    edit(
+        hermes_skill, "description: origin copy", "description: hermes after the merge"
+    )
 
     seen = []
     handler = watch.SkillWatchHandler(
@@ -492,7 +502,9 @@ def test_watch_says_when_a_plain_sync_leaves_an_edit_behind(home):
 
 
 def test_trigger_reports_errors_without_dying(home):
-    profile = auto_import_config(AgentFormat.HERMES).get_profile(None)  # no sources at all
+    profile = auto_import_config(AgentFormat.HERMES).get_profile(
+        None
+    )  # no sources at all
 
     errors = []
     handler = watch.SkillWatchHandler(profile, on_error=errors.append)
@@ -666,7 +678,9 @@ def test_watch_from_config_with_install_written_config(home, tmp_path, monkeypat
     )
 
     observer = FakeObserver()
-    monkeypatch.setattr(watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer))
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
     monkeypatch.setattr(watch.time, "sleep", interrupt_sleep)
 
     watch.watch_from_config(config_path=config_path)
@@ -718,7 +732,9 @@ def test_a_config_edit_reaches_a_running_watch(home, tmp_path, monkeypatch):
     assert (cursor / "demo" / "SKILL.md").is_file()
 
 
-def test_a_config_caught_mid_save_keeps_the_last_good_profile(home, tmp_path, monkeypatch):
+def test_a_config_caught_mid_save_keeps_the_last_good_profile(
+    home, tmp_path, monkeypatch
+):
     """A half-written config is not an error, and the next save is applied."""
     write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "demo")
     hermes = global_skill_root(AgentFormat.HERMES)
@@ -772,7 +788,9 @@ def test_watch_profile_schedules_every_all_target(home, monkeypatch):
     profile = auto_import_config(formats).get_profile(None)
 
     observer = FakeObserver()
-    monkeypatch.setattr(watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer))
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
     monkeypatch.setattr(watch.time, "sleep", interrupt_sleep)
 
     watch.watch_profile(profile)
@@ -797,7 +815,9 @@ def test_a_harness_installed_mid_watch_becomes_a_target_too(home, monkeypatch):
     cursor = global_skill_root(AgentFormat.CURSOR)
 
     observer = FakeObserver()
-    monkeypatch.setattr(watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer))
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
     monkeypatch.setattr(watch, "RESCAN_SECONDS", 0.0)
     ticks: list[int] = []
 
@@ -946,7 +966,10 @@ def test_sync_own_writes_do_not_retrigger_the_watch(home):
     assert written.is_file()
     generated = [
         path
-        for root in (global_skill_root(AgentFormat.CURSOR), global_skill_root(AgentFormat.HERMES))
+        for root in (
+            global_skill_root(AgentFormat.CURSOR),
+            global_skill_root(AgentFormat.HERMES),
+        )
         for path in root.rglob("*.md")
     ]
     assert generated
@@ -955,7 +978,9 @@ def test_sync_own_writes_do_not_retrigger_the_watch(home):
         assert not handler.should_react(FakeEvent("created", str(path)))
 
     # A real edit afterwards (different contents) is a change again.
-    written.write_text(written.read_text(encoding="utf-8") + "\n## Edited\n", encoding="utf-8")
+    written.write_text(
+        written.read_text(encoding="utf-8") + "\n## Edited\n", encoding="utf-8"
+    )
     assert handler.should_react(FakeEvent("modified", str(written)))
 
 
@@ -995,4 +1020,7 @@ def test_skill_dir_containing_finds_the_skill_around_a_changed_file(home):
 
     assert watch.skill_dir_containing(nested, root) == skill_dir
     assert watch.skill_dir_containing(root / "loose.md", root) is None
-    assert watch.skill_dir_containing(nested, global_skill_root(AgentFormat.HERMES)) is None
+    assert (
+        watch.skill_dir_containing(nested, global_skill_root(AgentFormat.HERMES))
+        is None
+    )

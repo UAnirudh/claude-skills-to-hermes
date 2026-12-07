@@ -175,7 +175,9 @@ def test_fix_repairs_every_profile(tmp_path, monkeypatch):
     assert strict.exit_code == 0, strict.output
 
 
-def test_all_profiles_and_a_single_profile_are_mutually_exclusive(tmp_path, monkeypatch):
+def test_all_profiles_and_a_single_profile_are_mutually_exclusive(
+    tmp_path, monkeypatch
+):
     config = write_config(tmp_path, {"hermes": ["hermes"]})
     monkeypatch.chdir(tmp_path)
 

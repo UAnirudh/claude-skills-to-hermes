@@ -146,7 +146,7 @@ def test_a_new_print_line_cannot_swallow_brackets():
         'console.print(f"{skill.name}")',
         'console.print(f"  {r.skill_name} was skipped")',
         'console.print(f"{prof.name} has no git sources")',
-        'table.add_row(fmt.value, exporter.default_output_subdir)',
+        "table.add_row(fmt.value, exporter.default_output_subdir)",
     ],
 )
 def test_the_tripwire_catches_data_a_print_line_does_not_escape(line):
@@ -159,7 +159,7 @@ def test_the_tripwire_catches_data_a_print_line_does_not_escape(line):
         'console.print(f"[bold]Done:[/bold] {len(results)}")',
         'console.print(f"{OK} {escape(str(path))}")',
         'console.print(f"{WARN} Left {kept} skill(s) alone")',
-        'table.add_row(fmt.value, escape(exporter.display_name))',
+        "table.add_row(fmt.value, escape(exporter.display_name))",
     ],
 )
 def test_the_tripwire_leaves_escaped_values_and_our_own_words_alone(line):

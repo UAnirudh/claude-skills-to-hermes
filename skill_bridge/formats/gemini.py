@@ -11,7 +11,9 @@ class GeminiCliExporter(PortableSkillExporter):
     format_id = AgentFormat.GEMINI
     display_name = "Gemini CLI"
     default_output_subdir = ".gemini/skills"
-    description = "Google Gemini CLI skills; also reads the shared .agents/skills folder"
+    description = (
+        "Google Gemini CLI skills; also reads the shared .agents/skills folder"
+    )
 
 
 register_exporter(GeminiCliExporter())

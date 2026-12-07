@@ -126,7 +126,9 @@ def load_skill(skill_dir: Path) -> SkillBundle:
         if heading:
             description = heading.group(1).strip()
         else:
-            first_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+            first_line = next(
+                (ln.strip() for ln in body.splitlines() if ln.strip()), ""
+            )
             description = first_line[:200] if first_line else f"Skill: {name}"
 
     return SkillBundle(

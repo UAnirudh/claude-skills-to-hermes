@@ -151,9 +151,7 @@ def test_accepting_an_edit_clears_the_warning(tmp_path):
     assert marker["source-path"] == before["source-path"]
     assert marker["source-rel"] == before["source-rel"]
     assert "## Written by hand" in copy.read_text(encoding="utf-8")
-    follow = CliRunner().invoke(
-        main, ["doctor", "--config", str(config), "--strict"]
-    )
+    follow = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
     assert follow.exit_code == 0, follow.output
 
 
@@ -233,9 +231,10 @@ def test_one_skill_can_be_accepted_alone(tmp_path):
     )
 
     assert result.exit_code == 0, result.output
-    assert {finding.skill_name: finding.kind for finding in diagnose(
-        targets_of(config)
-    ).findings} == {"two": EDITED}
+    assert {
+        finding.skill_name: finding.kind
+        for finding in diagnose(targets_of(config)).findings
+    } == {"two": EDITED}
 
 
 def test_a_lossy_copy_is_not_something_to_accept(tmp_path):

@@ -96,9 +96,7 @@ def test_a_tree_reports_lossy_fields_per_skill(tmp_path):
 def test_a_tree_gates_on_a_lossy_field_only_when_asked(tmp_path):
     write_skill(tmp_path / "skills", "rich", LOSSY)
 
-    result = run(
-        str(tmp_path / "skills"), "--harness", "codex", "--fail-on-lossy"
-    )
+    result = run(str(tmp_path / "skills"), "--harness", "codex", "--fail-on-lossy")
 
     assert result.exit_code == 1, result.output
     assert "LOSSY rich: allowed-tools" in result.output

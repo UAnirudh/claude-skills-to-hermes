@@ -125,9 +125,7 @@ def _print_refusals(exc: ExistingCopyError | ExistingCopiesError) -> None:
         console.print(f"[red]{escape(line)}[/red]")
 
 
-def _print_results(
-    results, *, show_path: bool = True, dry_run: bool = False
-) -> None:
+def _print_results(results, *, show_path: bool = True, dry_run: bool = False) -> None:
     for r in results:
         if r.skipped:
             # A refused copy wrote nothing, so there is no path worth naming.
@@ -140,8 +138,7 @@ def _print_results(
             loc = f" ({escape(str(r.output_dir))})" if show_path else ""
             mark = "[cyan]would[/cyan]" if dry_run else OK
             console.print(
-                f"{mark} {escape(r.skill_name)} {ARROW} "
-                f"{r.target_format.value}{loc}"
+                f"{mark} {escape(r.skill_name)} {ARROW} {r.target_format.value}{loc}"
             )
             if r.replaced is not None:
                 console.print(f"    [yellow]replaced {escape(r.replaced)}[/yellow]")
@@ -217,8 +214,7 @@ def _print_removals(
         )
     if plan.kept_native and action == "remove":
         console.print(
-            f"[dim]Left {len(plan.kept_native)} hand-written skill(s) alone."
-            "[/dim]"
+            f"[dim]Left {len(plan.kept_native)} hand-written skill(s) alone.[/dim]"
         )
     if plan.pending:
         console.print(
@@ -234,9 +230,7 @@ def _print_removals(
             "Re-run without --dry-run to remove them."
         )
     else:
-        console.print(
-            f"\n[bold]{action.capitalize()}d {len(removed)} skill(s)[/bold]"
-        )
+        console.print(f"\n[bold]{action.capitalize()}d {len(removed)} skill(s)[/bold]")
         kept = len(plan.items) - len(removed)
         if kept:
             console.print(
@@ -265,7 +259,12 @@ DOCTOR_SECTIONS = (
         "sync re-converts these",
         "blue",
     ),
-    (EDITED, "Edited by hand", "--fix leaves these alone: sync would overwrite", "magenta"),
+    (
+        EDITED,
+        "Edited by hand",
+        "--fix leaves these alone: sync would overwrite",
+        "magenta",
+    ),
     (LOSSY, "Lossy fields", "kept in metadata.skill-bridge.extra", "cyan"),
 )
 
@@ -498,7 +497,9 @@ def detect_cmd(scope: str) -> None:
             "Create one (or run a harness once), then: skill-bridge install --harness <id>"
         )
         return
-    console.print(f"[bold]{len(detected)} harness(es) detected:[/bold] {', '.join(detected)}")
+    console.print(
+        f"[bold]{len(detected)} harness(es) detected:[/bold] {', '.join(detected)}"
+    )
     for target in detected:
         others = [d for d in detected if d != target]
         if others:
@@ -510,7 +511,12 @@ def detect_cmd(scope: str) -> None:
 
 
 @main.command("init")
-@click.option("--source", "source_format", default="claude-code", help="Primary agent you author skills in")
+@click.option(
+    "--source",
+    "source_format",
+    default="claude-code",
+    help="Primary agent you author skills in",
+)
 @click.option(
     "--target",
     "targets",
@@ -518,7 +524,13 @@ def detect_cmd(scope: str) -> None:
     default=("hermes", "codex", "cursor"),
     help="Agents to sync to (repeatable)",
 )
-@click.option("-o", "--output", type=click.Path(path_type=Path), default=None, help="Config file path")
+@click.option(
+    "-o",
+    "--output",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Config file path",
+)
 @click.option("--force", is_flag=True, help="Overwrite existing config")
 def init_cmd(
     source_format: str,
@@ -543,9 +555,7 @@ def init_cmd(
     console.print(f"{OK} Wrote {escape(str(saved))}")
     console.print("\n[bold]Profile 'default':[/bold]")
     source = config.profiles["default"].source
-    console.print(
-        f"  source: {source.format.value} -> {escape(str(source.path))}"
-    )
+    console.print(f"  source: {source.format.value} -> {escape(str(source.path))}")
     for t in config.profiles["default"].targets:
         console.print(f"  target: {t.format.value} -> {escape(str(t.path))}")
     console.print("\nNext steps:")
@@ -569,13 +579,13 @@ def _prompt_for_harness(detected: dict[AgentFormat, Path]) -> list[AgentFormat]:
 
     console.print("[bold]Several harnesses are installed here.[/bold]")
     for index, fmt in enumerate(ordered, 1):
-        console.print(
-            f"  {index}. {fmt.value:<12} {escape(str(detected[fmt]))}"
-        )
+        console.print(f"  {index}. {fmt.value:<12} {escape(str(detected[fmt]))}")
     console.print(f"  {all_choice}. all of them")
 
     while True:
-        raw = click.prompt("Install into which harness?", default="1", show_default=False)
+        raw = click.prompt(
+            "Install into which harness?", default="1", show_default=False
+        )
         answer = str(raw).strip().lower()
         if answer in {"a", "all", "*"}:
             return ordered
@@ -671,22 +681,52 @@ def _resolve_install_targets(
         or "  (none found)"
     )
     console.print("[red]Could not tell which harness you are installing into.[/red]")
-    console.print(f"Harness skill directories found ({' + '.join(scopes)}):\n" + listing)
+    console.print(
+        f"Harness skill directories found ({' + '.join(scopes)}):\n" + listing
+    )
     console.print("\nRe-run with --harness <id>, or install into every one with --all")
     raise SystemExit(1)
 
 
 @main.command("install")
-@click.option("-H", "--harness", default=None, help="Harness you are installing into (e.g. hermes, cursor)")
-@click.option("--all", "all_harnesses", is_flag=True, help="Install into every harness detected on this machine")
-@click.option("--from", "from_formats", multiple=True, help="Only import from these harnesses (repeatable)")
-@click.option("--scope", type=click.Choice(["global", "project", "both"]), default="global")
-@click.option("--to-path", type=click.Path(path_type=Path), default=None, help="Override the target skills directory")
-@click.option("--force", is_flag=True, help="Overwrite existing config and native (hand-written) skills")
+@click.option(
+    "-H",
+    "--harness",
+    default=None,
+    help="Harness you are installing into (e.g. hermes, cursor)",
+)
+@click.option(
+    "--all",
+    "all_harnesses",
+    is_flag=True,
+    help="Install into every harness detected on this machine",
+)
+@click.option(
+    "--from",
+    "from_formats",
+    multiple=True,
+    help="Only import from these harnesses (repeatable)",
+)
+@click.option(
+    "--scope", type=click.Choice(["global", "project", "both"]), default="global"
+)
+@click.option(
+    "--to-path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Override the target skills directory",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Overwrite existing config and native (hand-written) skills",
+)
 @click.option("--dry-run", is_flag=True, help="Show what would be imported")
 @click.option("--no-sync", is_flag=True, help="Write config only, import nothing yet")
 @click.option("--no-validate", is_flag=True, help="Skip validation warnings")
-@click.option("-c", "--config", "config_path", type=click.Path(path_type=Path), default=None)
+@click.option(
+    "-c", "--config", "config_path", type=click.Path(path_type=Path), default=None
+)
 def install_cmd(
     harness: str | None,
     all_harnesses: bool,
@@ -712,7 +752,9 @@ def install_cmd(
         if scope == "both"
         else ["project" if scope == "project" else "global"]
     )
-    targets = _resolve_install_targets(harness, all_harnesses, config_path, resolved_scopes)
+    targets = _resolve_install_targets(
+        harness, all_harnesses, config_path, resolved_scopes
+    )
     if to_path and len(targets) > 1:
         raise click.UsageError("--to-path needs a single target; use --harness")
 
@@ -736,9 +778,7 @@ def install_cmd(
 
     if len(roots) == 1:
         console.print(f"[bold]Harness:[/bold] {roots[0][0].value}")
-        console.print(
-            f"[bold]Skills go to:[/bold] {escape(str(roots[0][1]))}"
-        )
+        console.print(f"[bold]Skills go to:[/bold] {escape(str(roots[0][1]))}")
     else:
         console.print(
             f"[bold]Harnesses:[/bold] {', '.join(fmt.value for fmt in targets)}"
@@ -770,9 +810,7 @@ def install_cmd(
             replace_targets=not all_harnesses,
         )
         saved = save_config(cfg, cfg_out)
-        console.print(
-            f"{OK} Updated {escape(str(saved))} (profile 'auto-import')"
-        )
+        console.print(f"{OK} Updated {escape(str(saved))} (profile 'auto-import')")
     else:
         cfg = auto_import_config(
             targets,
@@ -790,9 +828,7 @@ def install_cmd(
     for target, target_root, write_scope in roots:
         if len(roots) > 1:
             console.print(f"\n[bold]Harness:[/bold] {target.value}")
-            console.print(
-                f"[bold]Skills go to:[/bold] {escape(str(target_root))}"
-            )
+            console.print(f"[bold]Skills go to:[/bold] {escape(str(target_root))}")
         try:
             report = run_adopt(
                 target,
@@ -811,7 +847,9 @@ def install_cmd(
             _print_refusals(DuplicateDestinationsError(report.clashes))
             raise SystemExit(1)
     if not dry_run:
-        console.print("\nKeep it current: [cyan]skill-bridge sync[/cyan] or [cyan]skill-bridge watch[/cyan]")
+        console.print(
+            "\nKeep it current: [cyan]skill-bridge sync[/cyan] or [cyan]skill-bridge watch[/cyan]"
+        )
 
 
 @main.command("uninstall")
@@ -822,7 +860,9 @@ def install_cmd(
     is_flag=True,
     help="Clean every harness detected on this machine",
 )
-@click.option("--scope", type=click.Choice(["global", "project", "both"]), default="global")
+@click.option(
+    "--scope", type=click.Choice(["global", "project", "both"]), default="global"
+)
 @click.option(
     "--to-path",
     type=click.Path(path_type=Path),
@@ -842,7 +882,9 @@ def install_cmd(
     is_flag=True,
     help="Only copies whose source was deleted or renamed",
 )
-@click.option("--dry-run", is_flag=True, help="Report what would be removed, change nothing")
+@click.option(
+    "--dry-run", is_flag=True, help="Report what would be removed, change nothing"
+)
 def uninstall_cmd(
     harness: str | None,
     all_harnesses: bool,
@@ -930,8 +972,7 @@ def uninstall_cmd(
             )
         for path in forgotten.updated:
             console.print(
-                f"[dim]Dropped the uninstalled target from "
-                f"{escape(str(path))}.[/dim]"
+                f"[dim]Dropped the uninstalled target from {escape(str(path))}.[/dim]"
             )
 
 
@@ -975,7 +1016,9 @@ def _doctor_all_profiles(
             after = diagnose_profiles(profiles)
 
     if as_json:
-        click.echo(json.dumps(profiles_to_dict(after, repair=repairs or None), indent=2))
+        click.echo(
+            json.dumps(profiles_to_dict(after, repair=repairs or None), indent=2)
+        )
     else:
         by_name = {profile.name: profile for profile in profiles}
         for name, report in before.items():
@@ -1015,9 +1058,19 @@ def _doctor_all_profiles(
     is_flag=True,
     help="Check every profile in the config, not just one",
 )
-@click.option("-c", "--config", "config_path", type=click.Path(exists=True, path_type=Path), default=None)
-@click.option("--strict", is_flag=True, help="Exit 1 when a copy is stale or out of sync")
-@click.option("--fix", is_flag=True, help="Sync out-of-sync copies and prune stale ones")
+@click.option(
+    "-c",
+    "--config",
+    "config_path",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+)
+@click.option(
+    "--strict", is_flag=True, help="Exit 1 when a copy is stale or out of sync"
+)
+@click.option(
+    "--fix", is_flag=True, help="Sync out-of-sync copies and prune stale ones"
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output for CI")
 @click.option(
     "--schema",
@@ -1351,11 +1404,27 @@ def diff_cmd(
 
 
 @main.command("adopt")
-@click.option("--to", "target_format", required=True, help="Harness to convert skills into")
-@click.option("--from", "from_formats", multiple=True, help="Only import from these harnesses (repeatable)")
-@click.option("--scope", type=click.Choice(["global", "project", "both"]), default="global")
-@click.option("--to-path", type=click.Path(path_type=Path), default=None, help="Override the target skills directory")
-@click.option("--force", is_flag=True, help="Overwrite native (hand-written) skills in the target")
+@click.option(
+    "--to", "target_format", required=True, help="Harness to convert skills into"
+)
+@click.option(
+    "--from",
+    "from_formats",
+    multiple=True,
+    help="Only import from these harnesses (repeatable)",
+)
+@click.option(
+    "--scope", type=click.Choice(["global", "project", "both"]), default="global"
+)
+@click.option(
+    "--to-path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Override the target skills directory",
+)
+@click.option(
+    "--force", is_flag=True, help="Overwrite native (hand-written) skills in the target"
+)
 @click.option("--dry-run", is_flag=True, help="Show what would be imported")
 @click.option("--no-validate", is_flag=True, help="Skip validation warnings")
 def adopt_cmd(
@@ -1403,18 +1472,14 @@ def inspect_cmd(source: Path) -> None:
     """Show parsed metadata for a skill directory."""
     bundle = load_skill(source)
     console.print(f"[bold]Name:[/bold] {escape(bundle.name)}")
-    console.print(
-        f"[bold]Description:[/bold] {escape(bundle.description[:200])}..."
-    )
-    console.print(
-        f"[bold]Detected source:[/bold] {escape(str(bundle.source_format))}"
-    )
-    dirs = ", ".join(escape(name) for name in bundle.supporting_dirs()) or (
-        "(none)"
-    )
+    console.print(f"[bold]Description:[/bold] {escape(bundle.description[:200])}...")
+    console.print(f"[bold]Detected source:[/bold] {escape(str(bundle.source_format))}")
+    dirs = ", ".join(escape(name) for name in bundle.supporting_dirs()) or ("(none)")
     console.print(f"[bold]Supporting dirs:[/bold] {dirs}")
     console.print(f"[bold]Body lines:[/bold] {len(bundle.body.splitlines())}")
-    console.print(f"[bold]Converted by skill-bridge:[/bold] {is_bridge_generated(source)}")
+    console.print(
+        f"[bold]Converted by skill-bridge:[/bold] {is_bridge_generated(source)}"
+    )
     keys = ", ".join(escape(str(key)) for key in bundle.frontmatter)
     console.print("\n[bold]Frontmatter keys:[/bold]", keys)
 
@@ -1425,8 +1490,14 @@ def inspect_cmd(source: Path) -> None:
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     required=False,
 )
-@click.option("--harness", default=None, help="Also check what converting into this harness would lose")
-@click.option("--fail-on-lossy", is_flag=True, help="Exit 1 when the --harness check finds losses")
+@click.option(
+    "--harness",
+    default=None,
+    help="Also check what converting into this harness would lose",
+)
+@click.option(
+    "--fail-on-lossy", is_flag=True, help="Exit 1 when the --harness check finds losses"
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output for CI")
 @click.option(
     "--schema",
@@ -1468,9 +1539,7 @@ def validate_cmd(
 
     skill_dirs = find_skills(source)
     if not skill_dirs:
-        console.print(
-            f"[red]No SKILL.md files found under {escape(str(source))}[/red]"
-        )
+        console.print(f"[red]No SKILL.md files found under {escape(str(source))}[/red]")
         raise SystemExit(1)
     # A path that is itself a skill keeps the one-line report it always had;
     # walking a tree names each copy, because a bare "ERROR description: ..."
@@ -1553,8 +1622,7 @@ def validate_cmd(
 
     if not one and not as_json:
         console.print(
-            f"\n[bold]{len(skill_dirs)} skill(s) checked, {invalid} "
-            "invalid[/bold]"
+            f"\n[bold]{len(skill_dirs)} skill(s) checked, {invalid} invalid[/bold]"
         )
 
     if as_json:
@@ -1581,8 +1649,17 @@ def validate_cmd(
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     required=False,
 )
-@click.option("--harness", default=None, help="Format the copy was written for (default: its marker)")
-@click.option("--matrix", "as_matrix", is_flag=True, help="Convert to every format and lint each result")
+@click.option(
+    "--harness",
+    default=None,
+    help="Format the copy was written for (default: its marker)",
+)
+@click.option(
+    "--matrix",
+    "as_matrix",
+    is_flag=True,
+    help="Convert to every format and lint each result",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output for CI")
 @click.option(
     "--schema",
@@ -1630,18 +1707,14 @@ def lint_cmd(
 
     skill_dirs = find_skills(path)
     if not skill_dirs:
-        console.print(
-            f"[red]No SKILL.md files found under {escape(str(path))}[/red]"
-        )
+        console.print(f"[red]No SKILL.md files found under {escape(str(path))}[/red]")
         raise SystemExit(1)
     # A path that is itself a copy keeps the one-line report it always had;
     # walking a tree names each copy, because a bare "sections: ..." among
     # forty checks would not say which copy the harness will not read.
     one = len(skill_dirs) == 1 and skill_dirs[0] == Path(path).resolve()
     if as_matrix and not one:
-        raise click.UsageError(
-            "--matrix converts one skill; pass a skill directory"
-        )
+        raise click.UsageError("--matrix converts one skill; pass a skill directory")
 
     if as_matrix:
         reports = lint_matrix(path)
@@ -1732,8 +1805,7 @@ def lint_cmd(
 
     if not one and not as_json:
         console.print(
-            f"\n[bold]{len(skill_dirs)} copy(ies) checked, {failed} failed"
-            "[/bold]"
+            f"\n[bold]{len(skill_dirs)} copy(ies) checked, {failed} failed[/bold]"
         )
 
     if as_json:
@@ -1788,7 +1860,9 @@ def _lint_target(path: Path, harness: str | None) -> AgentFormat | None:
     default=None,
     help="Output directory (default: ./converted-skills/<format>/...)",
 )
-@click.option("--no-validate", is_flag=True, help="Skip pre-conversion validation warnings")
+@click.option(
+    "--no-validate", is_flag=True, help="Skip pre-conversion validation warnings"
+)
 @click.option(
     "--dry-run",
     is_flag=True,
@@ -1902,7 +1976,9 @@ def convert_cmd(
                 f"({escape(str(result.output_dir))})"
             )
             if result.replaced is not None:
-                console.print(f"    [yellow]replaced {escape(result.replaced)}[/yellow]")
+                console.print(
+                    f"    [yellow]replaced {escape(result.replaced)}[/yellow]"
+                )
             for w in result.warnings:
                 _print_warning(w)
 
@@ -1915,18 +1991,42 @@ def convert_cmd(
         )
         return
     console.print(
-        f"\n[bold]Converted {total} skill(s)[/bold] {ARROW} "
-        f"{escape(str(base_out))}"
+        f"\n[bold]Converted {total} skill(s)[/bold] {ARROW} {escape(str(base_out))}"
     )
 
 
 @main.command("reverse")
-@click.option("--from", "source_format", required=True, help="Source agent format (e.g. hermes, codex)")
-@click.option("--to", "target_format", required=True, help="Target agent format (e.g. claude-code)")
-@click.option("--from-path", type=click.Path(path_type=Path), default=None, help="Override source skills directory")
-@click.option("--to-path", type=click.Path(path_type=Path), default=None, help="Override target skills directory")
+@click.option(
+    "--from",
+    "source_format",
+    required=True,
+    help="Source agent format (e.g. hermes, codex)",
+)
+@click.option(
+    "--to",
+    "target_format",
+    required=True,
+    help="Target agent format (e.g. claude-code)",
+)
+@click.option(
+    "--from-path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Override source skills directory",
+)
+@click.option(
+    "--to-path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Override target skills directory",
+)
 @click.option("--scope", type=click.Choice(["global", "project"]), default="global")
-@click.option("--skill", "skill_name", default=None, help="Convert a single skill by directory name")
+@click.option(
+    "--skill",
+    "skill_name",
+    default=None,
+    help="Convert a single skill by directory name",
+)
 @click.option("--no-validate", is_flag=True)
 @click.option(
     "--dry-run",
@@ -1975,12 +2075,8 @@ def reverse_cmd(
     src_root = resolve_skill_path(src_fmt, scope=scope, override=from_path)
     tgt_root = resolve_skill_path(tgt_fmt, scope=scope, override=to_path)
 
-    console.print(
-        f"[bold]Source[/bold] ({src_fmt.value}): {escape(str(src_root))}"
-    )
-    console.print(
-        f"[bold]Target[/bold] ({tgt_fmt.value}): {escape(str(tgt_root))}"
-    )
+    console.print(f"[bold]Source[/bold] ({src_fmt.value}): {escape(str(src_root))}")
+    console.print(f"[bold]Target[/bold] ({tgt_fmt.value}): {escape(str(tgt_root))}")
 
     one_skill: Path | None = None
     if skill_name:
@@ -1992,11 +2088,7 @@ def reverse_cmd(
     if dry_run:
         try:
             plans = (
-                [
-                    plan_skill(
-                        one_skill, tgt_fmt, tgt_root, validate=not no_validate
-                    )
-                ]
+                [plan_skill(one_skill, tgt_fmt, tgt_root, validate=not no_validate)]
                 if one_skill is not None
                 else plan_reverse(
                     src_fmt,
@@ -2048,7 +2140,9 @@ def reverse_cmd(
 
 @main.command("sync")
 @click.option("--profile", default=None, help="Profile name from skill-bridge.yaml")
-@click.option("-c", "--config", type=click.Path(exists=True, path_type=Path), default=None)
+@click.option(
+    "-c", "--config", type=click.Path(exists=True, path_type=Path), default=None
+)
 @click.option("--skill", "skill_name", default=None, help="Sync only one skill by name")
 @click.option(
     "--prune",
@@ -2232,7 +2326,9 @@ def sync_cmd(
 
 @main.command("fetch")
 @click.option("--profile", default=None, help="Profile name from skill-bridge.yaml")
-@click.option("-c", "--config", type=click.Path(exists=True, path_type=Path), default=None)
+@click.option(
+    "-c", "--config", type=click.Path(exists=True, path_type=Path), default=None
+)
 @click.option(
     "--refresh",
     is_flag=True,
@@ -2259,9 +2355,7 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
     locs = prof.sources or ([prof.source] if prof.source else [])
     git_locs = [loc for loc in locs if loc.git is not None]
     if not git_locs:
-        console.print(
-            f"[dim]Profile '{escape(prof.name)}' has no git sources.[/dim]"
-        )
+        console.print(f"[dim]Profile '{escape(prof.name)}' has no git sources.[/dim]")
         return
 
     for loc in git_locs:
@@ -2280,8 +2374,12 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
 
 @main.command("watch")
 @click.option("--profile", default=None, help="Profile name from skill-bridge.yaml")
-@click.option("-c", "--config", type=click.Path(exists=True, path_type=Path), default=None)
-@click.option("--debounce", default=1.0, type=float, help="Seconds to debounce file changes")
+@click.option(
+    "-c", "--config", type=click.Path(exists=True, path_type=Path), default=None
+)
+@click.option(
+    "--debounce", default=1.0, type=float, help="Seconds to debounce file changes"
+)
 @click.option(
     "--merge",
     "merge",
@@ -2310,7 +2408,9 @@ def watch_cmd(
             f"[bold]Watching[/bold] {label}: "
             "[yellow]none found yet, waiting for one to appear[/yellow]"
         )
-    console.print(f"[bold]Targets:[/bold] {', '.join(t.format.value for t in prof.targets)}")
+    console.print(
+        f"[bold]Targets:[/bold] {', '.join(t.format.value for t in prof.targets)}"
+    )
     if merge:
         console.print("[bold]Edits:[/bold] merged across harnesses")
     console.print("Press Ctrl+C to stop.\n")
@@ -2346,10 +2446,21 @@ def watch_cmd(
 
 
 @main.command("batch")
-@click.argument("source_root", type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("--all-agents", is_flag=True, help="Convert to every supported agent format")
-@click.option("--to", "targets", multiple=True, help="Target format(s) when not using --all-agents")
-@click.option("-o", "--output", type=click.Path(file_okay=False, path_type=Path), default=None)
+@click.argument(
+    "source_root", type=click.Path(exists=True, file_okay=False, path_type=Path)
+)
+@click.option(
+    "--all-agents", is_flag=True, help="Convert to every supported agent format"
+)
+@click.option(
+    "--to",
+    "targets",
+    multiple=True,
+    help="Target format(s) when not using --all-agents",
+)
+@click.option(
+    "-o", "--output", type=click.Path(file_okay=False, path_type=Path), default=None
+)
 @click.option(
     "--dry-run",
     is_flag=True,
@@ -2417,16 +2528,16 @@ def batch_cmd(
 
 @main.command("paths")
 @click.argument("format_name")
-@click.option("--scope", type=click.Choice(["global", "project", "both"]), default="global")
+@click.option(
+    "--scope", type=click.Choice(["global", "project", "both"]), default="global"
+)
 def paths_cmd(format_name: str, scope: str) -> None:
     """Print the default install path for an agent format."""
     fmt = _parse_format(format_name)
     load_exporters()
     if scope == "both":
         for name in ("global", "project"):
-            console.print(
-                f"{name}: {escape(str(resolve_skill_path(fmt, scope=name)))}"
-            )
+            console.print(f"{name}: {escape(str(resolve_skill_path(fmt, scope=name)))}")
         return
     console.print(escape(str(resolve_skill_path(fmt, scope=scope))))
 

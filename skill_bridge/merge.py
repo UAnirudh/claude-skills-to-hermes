@@ -114,9 +114,7 @@ def _merge_text(
     base_lines, ours_lines, theirs_lines = _lines(base), _lines(ours), _lines(theirs)
     if base_lines is None or ours_lines is None or theirs_lines is None:
         return None
-    return _merge_lines(
-        base_lines, ours_lines, theirs_lines, ours_label, theirs_label
-    )
+    return _merge_lines(base_lines, ours_lines, theirs_lines, ours_label, theirs_label)
 
 
 def _changes(base: list[str], side: list[str]) -> list[_Change]:
@@ -141,14 +139,12 @@ def _joins(change: _Change, start: int, end: int) -> bool:
     return start == end and change.start == end
 
 
-def _apply(
-    base: list[str], changes: list[_Change], start: int, end: int
-) -> list[str]:
+def _apply(base: list[str], changes: list[_Change], start: int, end: int) -> list[str]:
     """``start:end`` of the base with one side's changes applied to it."""
     lines: list[str] = []
     position = start
     for change in changes:
-        lines.extend(base[position:change.start])
+        lines.extend(base[position : change.start])
         lines.extend(change.lines)
         position = change.end
     lines.extend(base[position:end])
@@ -220,12 +216,8 @@ def _merge_lines(
             break  # nothing consumed: never loop on a region we cannot leave
 
         merged.extend(base[position:region_start])
-        ours_region = (
-            _apply(base, mine, region_start, region_end) if mine else None
-        )
-        theirs_region = (
-            _apply(base, other, region_start, region_end) if other else None
-        )
+        ours_region = _apply(base, mine, region_start, region_end) if mine else None
+        theirs_region = _apply(base, other, region_start, region_end) if other else None
         if theirs_region is None:
             merged.extend(ours_region or [])
         elif ours_region is None:

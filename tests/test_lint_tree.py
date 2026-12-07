@@ -69,9 +69,7 @@ def test_a_copy_without_a_marker_is_named_and_fails(tmp_path):
 def test_a_tree_names_the_copy_the_harness_will_not_read(tmp_path):
     copy = hermes_copy(tmp_path)
     text = (copy / "SKILL.md").read_text(encoding="utf-8")
-    (copy / "SKILL.md").write_text(
-        text.split("## When to Use")[0], encoding="utf-8"
-    )
+    (copy / "SKILL.md").write_text(text.split("## When to Use")[0], encoding="utf-8")
 
     result = run(str(tmp_path / "tgt"))
 

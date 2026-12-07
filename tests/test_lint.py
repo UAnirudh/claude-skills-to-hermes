@@ -93,9 +93,7 @@ def test_allowed_tools_keeps_the_shape_the_harness_documents(tmp_path):
     as_string = write_skill(tmp_path / "string", basic("allowed-tools: Read Write\n"))
 
     assert lint_skill(as_list, AgentFormat.DEVIN).ok
-    assert ("error", "allowed-tools") in rules(
-        lint_skill(as_string, AgentFormat.DEVIN)
-    )
+    assert ("error", "allowed-tools") in rules(lint_skill(as_string, AgentFormat.DEVIN))
     assert lint_skill(as_string, AgentFormat.CLAUDE_CODE).ok
     assert ("error", "allowed-tools") in rules(
         lint_skill(as_list, AgentFormat.CLAUDE_CODE)
@@ -156,13 +154,7 @@ def test_hermes_output_needs_its_section_and_block(tmp_path):
 
 
 def test_a_parked_field_the_harness_reads_is_an_error(tmp_path):
-    parked = (
-        basic()
-        + "metadata:\n"
-        "  skill-bridge:\n"
-        "    extra:\n"
-        "      version: 2.1\n"
-    )
+    parked = basic() + "metadata:\n  skill-bridge:\n    extra:\n      version: 2.1\n"
     skill_dir = write_skill(tmp_path, parked)
 
     report = lint_skill(skill_dir, AgentFormat.HERMES)

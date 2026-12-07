@@ -90,7 +90,14 @@ class SkillBundle:
     source_format: AgentFormat | None = None
 
     def supporting_dirs(self) -> list[str]:
-        known = {"scripts", "references", "reference", "assets", "templates", "examples"}
+        known = {
+            "scripts",
+            "references",
+            "reference",
+            "assets",
+            "templates",
+            "examples",
+        }
         found: list[str] = []
         if not self.root.is_dir():
             return found

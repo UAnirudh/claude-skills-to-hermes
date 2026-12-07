@@ -23,7 +23,9 @@ class WindsurfExporter(PortableSkillExporter):
     default_output_subdir = ".windsurf/skills"
     #: Windsurf keeps user-level config under ~/.codeium/windsurf.
     global_skill_subdir = ".codeium/windsurf/skills"
-    description = "Windsurf Cascade skills; also reads .agents/skills and .claude/skills"
+    description = (
+        "Windsurf Cascade skills; also reads .agents/skills and .claude/skills"
+    )
 
 
 register_exporter(WindsurfExporter())

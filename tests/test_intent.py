@@ -123,7 +123,9 @@ def test_lossy_fields_do_not_flag_translated_invocation():
     assert lossy_fields({"triggers": ["model"]}, AgentFormat.CLAUDE_CODE) == []
     assert "invocation" in lossy_fields({"triggers": ["model"]}, AgentFormat.CODEX)
     assert lossy_fields({"allowed-tools": "Read"}, AgentFormat.DEVIN) == []
-    assert lossy_fields({"allowed-tools": "Read"}, AgentFormat.CODEX) == ["allowed-tools"]
+    assert lossy_fields({"allowed-tools": "Read"}, AgentFormat.CODEX) == [
+        "allowed-tools"
+    ]
 
 
 def test_validate_fails_on_a_lossy_target(tmp_path):

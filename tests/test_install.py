@@ -86,10 +86,16 @@ def test_all_flag_installs_into_every_harness(home):
     assert profile.auto_sources is True
 
     # The one profile really does keep every target current.
-    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "demo", body="# Demo\n\n## Follow-up\n")
+    write_skill(
+        global_skill_root(AgentFormat.CLAUDE_CODE),
+        "demo",
+        body="# Demo\n\n## Follow-up\n",
+    )
     run_sync(config_path=Path.cwd() / "skill-bridge.yaml")
     for fmt in (AgentFormat.CURSOR, AgentFormat.HERMES):
-        text = (global_skill_root(fmt) / "demo" / "SKILL.md").read_text(encoding="utf-8")
+        text = (global_skill_root(fmt) / "demo" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
         assert "## Follow-up" in text
 
 
@@ -247,7 +253,9 @@ def test_all_with_no_harnesses_detected_explains_itself(tmp_path, monkeypatch):
 
 
 def test_all_with_to_path_is_rejected(home):
-    result = CliRunner().invoke(main, ["install", "--all", "--to-path", str(Path.cwd())])
+    result = CliRunner().invoke(
+        main, ["install", "--all", "--to-path", str(Path.cwd())]
+    )
 
     assert result.exit_code == 2
     assert "--to-path" in result.output

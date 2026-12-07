@@ -87,7 +87,9 @@ def normalize_reference_dirs(bundle: SkillBundle, dest: Path) -> list[str]:
     legacy = dest / "reference"
     if legacy.is_dir() and not ref_dir.exists():
         legacy.rename(ref_dir)
-        warnings.append("Renamed reference/ → references/ for agentskills.io compatibility")
+        warnings.append(
+            "Renamed reference/ → references/ for agentskills.io compatibility"
+        )
     return warnings
 
 
@@ -116,6 +118,7 @@ def infer_tags(bundle: SkillBundle) -> list[str]:
 def get_metadata_block(bundle: SkillBundle) -> dict[str, Any]:
     meta = bundle.frontmatter.get("metadata")
     return dict(meta) if isinstance(meta, dict) else {}
+
 
 def deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
     result = dict(base)

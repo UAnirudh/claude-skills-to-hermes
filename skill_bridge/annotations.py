@@ -193,9 +193,7 @@ def sarif(document: dict, *, root: Path | None = None) -> dict:
             uri = _uri(path, base)
             # The fingerprint names the problem and the file, never the line, so
             # an alert survives an edit that only moves it down the file.
-            fingerprint = hashlib.sha256(
-                f"{rule_id}|{uri}".encode()
-            ).hexdigest()
+            fingerprint = hashlib.sha256(f"{rule_id}|{uri}".encode()).hexdigest()
             results.append(
                 {
                     "ruleId": rule_id,

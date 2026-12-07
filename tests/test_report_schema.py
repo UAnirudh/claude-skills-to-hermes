@@ -200,9 +200,7 @@ def test_a_real_report_validates_against_the_schema(tmp_path):
     assert [finding.kind for finding in report.findings] == [EDITED]
 
     payload = json.loads(
-        CliRunner()
-        .invoke(main, ["doctor", "--config", str(config), "--json"])
-        .output
+        CliRunner().invoke(main, ["doctor", "--config", str(config), "--json"]).output
     )
 
     assert payload["report-version"] == REPORT_VERSION

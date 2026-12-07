@@ -113,16 +113,16 @@ def test_a_finding_without_files_falls_back_to_the_copy_skill_md():
     result = only_result(report(finding("stale", "source directory was deleted")))
 
     assert location_of(result) == (COPY, 1)
-    assert result["message"]["text"] == (
-        "demo (hermes): source directory was deleted"
-    )
+    assert result["message"]["text"] == ("demo (hermes): source directory was deleted")
 
 
 def test_a_line_is_never_below_one():
     result = only_result(
         report(
             finding(
-                files=[{"name": "SKILL.md", "status": "changed", "line": 0, "file": COPY}]
+                files=[
+                    {"name": "SKILL.md", "status": "changed", "line": 0, "file": COPY}
+                ]
             )
         )
     )
@@ -164,7 +164,12 @@ def test_the_fingerprint_follows_the_file_not_the_line():
             report(
                 finding(
                     files=[
-                        {"name": "SKILL.md", "status": "changed", "line": line, "file": COPY}
+                        {
+                            "name": "SKILL.md",
+                            "status": "changed",
+                            "line": line,
+                            "file": COPY,
+                        }
                     ]
                 )
             )
@@ -179,7 +184,8 @@ def test_a_different_file_is_a_different_alert():
         return only_result(report(finding(file=path)))
 
     assert (
-        at(COPY)["partialFingerprints"] != at("C:/t/other/SKILL.md")["partialFingerprints"]
+        at(COPY)["partialFingerprints"]
+        != at("C:/t/other/SKILL.md")["partialFingerprints"]
     )
 
 
@@ -227,7 +233,12 @@ def test_the_cli_writes_sarif_from_a_file(tmp_path):
             report(
                 finding(
                     files=[
-                        {"name": "SKILL.md", "status": "changed", "line": 9, "file": COPY}
+                        {
+                            "name": "SKILL.md",
+                            "status": "changed",
+                            "line": 9,
+                            "file": COPY,
+                        }
                     ]
                 )
             )

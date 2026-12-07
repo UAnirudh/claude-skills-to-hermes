@@ -18,7 +18,9 @@ class ClineExporter(PortableSkillExporter):
     format_id = AgentFormat.CLINE
     display_name = "Cline"
     default_output_subdir = ".cline/skills"
-    description = "Cline (VS Code extension); also reads .clinerules/skills and .claude/skills"
+    description = (
+        "Cline (VS Code extension); also reads .clinerules/skills and .claude/skills"
+    )
 
 
 register_exporter(ClineExporter())

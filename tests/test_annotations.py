@@ -175,7 +175,12 @@ def test_annotate_reads_a_report_from_a_file(tmp_path):
             report(
                 finding(
                     files=[
-                        {"name": "SKILL.md", "status": "changed", "line": 9, "file": COPY}
+                        {
+                            "name": "SKILL.md",
+                            "status": "changed",
+                            "line": 9,
+                            "file": COPY,
+                        }
                     ]
                 )
             )

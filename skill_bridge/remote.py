@@ -449,8 +449,7 @@ def _inside(git: GitSource, dest: Path) -> Path:
     path = dest / git.subdir
     if not path.is_dir():
         raise RemoteError(
-            f"{git.label} has no directory '{git.subdir}' "
-            f"in the checkout at {dest}"
+            f"{git.label} has no directory '{git.subdir}' in the checkout at {dest}"
         )
     return path
 
@@ -476,8 +475,7 @@ def checkout(git: GitSource, *, refresh: bool = False) -> Path:
             _refresh(git, dest)
         except RemoteError as exc:
             warnings.warn(
-                f"Could not refresh {git.label}: {exc}. "
-                f"Using the checkout at {dest}.",
+                f"Could not refresh {git.label}: {exc}. Using the checkout at {dest}.",
                 RuntimeWarning,
                 stacklevel=2,
             )

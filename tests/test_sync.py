@@ -72,7 +72,9 @@ def test_sync_profile(tmp_path):
 
     profile = SyncProfile(
         name="test",
-        source=SkillLocation(format=AgentFormat.GENERIC, path=tmp_path / "source", scope="custom"),
+        source=SkillLocation(
+            format=AgentFormat.GENERIC, path=tmp_path / "source", scope="custom"
+        ),
         targets=[SkillLocation(format=AgentFormat.HERMES, path=tgt, scope="custom")],
     )
     results = sync_profile(profile)
@@ -262,16 +264,20 @@ def test_sync_refuses_two_skills_that_land_in_one_folder(tmp_path):
     assert not target.exists()
 
 
-def _duplicate_profile(
-    tmp_path: Path, *, edited_in: str
-) -> tuple[SyncProfile, Path]:
+def _duplicate_profile(tmp_path: Path, *, edited_in: str) -> tuple[SyncProfile, Path]:
     """Two harnesses holding one skill name; ``edited_in`` was edited last."""
     claude, hermes = tmp_path / "claude", tmp_path / "hermes"
     _write_copy(
-        claude, "demo", "claude copy", seen_at=_EARLY if edited_in == "hermes" else _LATER
+        claude,
+        "demo",
+        "claude copy",
+        seen_at=_EARLY if edited_in == "hermes" else _LATER,
     )
     _write_copy(
-        hermes, "demo", "hermes copy", seen_at=_EARLY if edited_in == "claude" else _LATER
+        hermes,
+        "demo",
+        "hermes copy",
+        seen_at=_EARLY if edited_in == "claude" else _LATER,
     )
     target = tmp_path / "target"
     profile = SyncProfile(
@@ -313,9 +319,7 @@ def _mark_generated(skill_dir: Path, *, edited: bool = False) -> None:
     )
     if edited:
         path = skill_dir / "SKILL.md"
-        _edit_later(
-            path, path.read_text(encoding="utf-8") + "\n## Edited\n"
-        )
+        _edit_later(path, path.read_text(encoding="utf-8") + "\n## Edited\n")
 
 
 def _shared_generated_profile(
@@ -324,9 +328,7 @@ def _shared_generated_profile(
     """Two harnesses holding one skill that sync itself wrote."""
     profile, target = _duplicate_profile(tmp_path, edited_in=edited_in or "hermes")
     for location in profile.sources:
-        _mark_generated(
-            location.path / "demo", edited=location.path.name == edited_in
-        )
+        _mark_generated(location.path / "demo", edited=location.path.name == edited_in)
     return profile, target
 
 
@@ -366,7 +368,9 @@ def test_an_untouched_generated_copy_does_not_beat_a_hand_edit(tmp_path):
 
 def test_the_newest_choice_follows_a_later_edit(tmp_path):
     profile, target = _duplicate_profile(tmp_path, edited_in="hermes")
-    _write_copy(tmp_path / "claude", "demo", "claude copy, edited again", seen_at=_LATER * 2)
+    _write_copy(
+        tmp_path / "claude", "demo", "claude copy, edited again", seen_at=_LATER * 2
+    )
 
     sync_profile(profile, pick=newest_copy)
 
@@ -518,9 +522,7 @@ def test_a_unique_skill_name_gets_no_duplicate_note(tmp_path):
     profile = SyncProfile(
         name="test",
         source=SkillLocation(format=AgentFormat.CLAUDE_CODE, path=source),
-        targets=[
-            SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "target")
-        ],
+        targets=[SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "target")],
     )
 
     results = sync_profile(profile)
@@ -805,9 +807,7 @@ def test_cli_sync_reports_a_refused_copy_as_skipped(tmp_path):
                             {"format": "claude-code", "path": str(claude)},
                             {"format": "hermes", "path": str(hermes)},
                         ],
-                        "targets": [
-                            {"format": "codex", "path": str(tmp_path / "out")}
-                        ],
+                        "targets": [{"format": "codex", "path": str(tmp_path / "out")}],
                     }
                 },
             }
@@ -846,9 +846,7 @@ def test_cli_sync_dry_run_reports_the_writes_without_writing(tmp_path):
         encoding="utf-8",
     )
 
-    result = CliRunner().invoke(
-        main, ["sync", "--config", str(config), "--dry-run"]
-    )
+    result = CliRunner().invoke(main, ["sync", "--config", str(config), "--dry-run"])
 
     assert result.exit_code == 0, result.output
     assert "Dry run: nothing is written" in result.output
@@ -891,9 +889,7 @@ def test_cli_sync_dry_run_reports_the_warnings_a_real_run_would_print(tmp_path):
     validation = "description is very short"
     exporter = "Added '## When to Use' section (Hermes recommendation)"
 
-    dry = CliRunner().invoke(
-        main, ["sync", "--config", str(config), "--dry-run"]
-    )
+    dry = CliRunner().invoke(main, ["sync", "--config", str(config), "--dry-run"])
 
     assert dry.exit_code == 0, dry.output
     assert validation in dry.output
@@ -936,9 +932,9 @@ def test_cli_sync_prints_the_level_of_each_warning(tmp_path):
     result = CliRunner().invoke(main, ["sync", "--config", str(config)])
 
     assert result.exit_code == 0, result.output
-    assert (
-        "[warning] description: description is very short" in result.output
-    ), result.output
+    assert "[warning] description: description is very short" in result.output, (
+        result.output
+    )
 
 
 def test_cli_sync_dry_run_says_which_edit_it_would_drop(tmp_path):
@@ -963,9 +959,7 @@ def test_cli_sync_dry_run_says_which_edit_it_would_drop(tmp_path):
                             {"format": "claude-code", "path": str(claude)},
                             {"format": "hermes", "path": str(hermes)},
                         ],
-                        "targets": [
-                            {"format": "codex", "path": str(tmp_path / "out")}
-                        ],
+                        "targets": [{"format": "codex", "path": str(tmp_path / "out")}],
                     }
                 },
             }
@@ -973,9 +967,7 @@ def test_cli_sync_dry_run_says_which_edit_it_would_drop(tmp_path):
         encoding="utf-8",
     )
 
-    result = CliRunner().invoke(
-        main, ["sync", "--config", str(config), "--dry-run"]
-    )
+    result = CliRunner().invoke(main, ["sync", "--config", str(config), "--dry-run"])
 
     assert result.exit_code == 0, result.output
     assert "was edited in claude-code and hermes" in result.output
@@ -1011,9 +1003,7 @@ def test_cli_sync_dry_run_says_what_a_merge_would_combine(tmp_path):
                             {"format": "claude-code", "path": str(first.parent)},
                             {"format": "claude-code", "path": str(second.parent)},
                         ],
-                        "targets": [
-                            {"format": "codex", "path": str(tmp_path / "out")}
-                        ],
+                        "targets": [{"format": "codex", "path": str(tmp_path / "out")}],
                     }
                 },
             }
@@ -1069,9 +1059,7 @@ def test_a_resolved_conflict_is_merged_with_other_harness_edits(tmp_path):
     )
     # A merge that conflicts: both harnesses now hold the same two sides.
     sync_profile(
-        SyncProfile(
-            name="merge", sources=locations[:2], targets=locations[:2]
-        ),
+        SyncProfile(name="merge", sources=locations[:2], targets=locations[:2]),
         merge=True,
     )
     assert "<<<<<<<" in (roots["claude"] / "demo" / "SKILL.md").read_text(
@@ -1237,9 +1225,7 @@ def test_a_merge_written_copy_alone_fans_out_without_merging(tmp_path):
     assert not read_marker(hermes).get("local-changes")
 
 
-def test_merge_on_an_install_all_profile_rewrites_every_target(
-    tmp_path, monkeypatch
-):
+def test_merge_on_an_install_all_profile_rewrites_every_target(tmp_path, monkeypatch):
     """With `sources: auto` the harness copies are targets, so both receive it."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
@@ -1346,9 +1332,7 @@ def test_cli_sync_all_profiles_syncs_each_profile(tmp_path):
                 "profiles": {
                     name: {
                         "sources": [{"format": "claude-code", "path": str(root)}],
-                        "targets": [
-                            {"format": "hermes", "path": str(targets[name])}
-                        ],
+                        "targets": [{"format": "hermes", "path": str(targets[name])}],
                     }
                     for name, root in (("one", one), ("two", two))
                 },
@@ -1421,15 +1405,11 @@ def test_cli_sync_all_profiles_finishes_the_rest_when_one_fails(tmp_path):
                                 "path": str(tmp_path / "missing"),
                             }
                         ],
-                        "targets": [
-                            {"format": "hermes", "path": str(tmp_path / "t1")}
-                        ],
+                        "targets": [{"format": "hermes", "path": str(tmp_path / "t1")}],
                     },
                     "good": {
                         "sources": [{"format": "claude-code", "path": str(good)}],
-                        "targets": [
-                            {"format": "hermes", "path": str(target_good)}
-                        ],
+                        "targets": [{"format": "hermes", "path": str(target_good)}],
                     },
                 },
             }

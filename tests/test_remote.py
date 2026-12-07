@@ -343,7 +343,9 @@ def test_a_source_can_be_a_repository(tmp_path):
     )
     assert loc.git == GitSource("https://github.com/acme/skills.git", "main", "skills")
     assert loc.scope == "remote"
-    assert loc.describe() == "claude-code:https://github.com/acme/skills.git#main (skills)"
+    assert (
+        loc.describe() == "claude-code:https://github.com/acme/skills.git#main (skills)"
+    )
 
 
 def test_a_target_cannot_be_a_repository(tmp_path):
@@ -384,7 +386,9 @@ def test_a_repository_survives_a_config_round_trip(tmp_path):
             )
         ],
         targets=[
-            SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "out", scope="custom")
+            SkillLocation(
+                format=AgentFormat.HERMES, path=tmp_path / "out", scope="custom"
+            )
         ],
     )
     path = save_config(
@@ -631,10 +635,27 @@ def test_two_tokens_to_one_repository_are_one_source():
 
     assert one == two
     assert checkout_dir(one) == checkout_dir(two)
-    assert len(_dedupe_locations([
-        SkillLocation(format=AgentFormat.CLAUDE_CODE, path=Path("."), scope="remote", git=one),
-        SkillLocation(format=AgentFormat.CLAUDE_CODE, path=Path("."), scope="remote", git=two),
-    ])) == 1
+    assert (
+        len(
+            _dedupe_locations(
+                [
+                    SkillLocation(
+                        format=AgentFormat.CLAUDE_CODE,
+                        path=Path("."),
+                        scope="remote",
+                        git=one,
+                    ),
+                    SkillLocation(
+                        format=AgentFormat.CLAUDE_CODE,
+                        path=Path("."),
+                        scope="remote",
+                        git=two,
+                    ),
+                ]
+            )
+        )
+        == 1
+    )
 
 
 def test_rewriting_a_config_keeps_the_credentials_in_the_file(tmp_path):
@@ -645,11 +666,15 @@ def test_rewriting_a_config_keeps_the_credentials_in_the_file(tmp_path):
                 format=AgentFormat.CLAUDE_CODE,
                 path=Path("."),
                 scope="remote",
-                git=GitSource.parse("https://ghp_secretvalue@example.com/s.git", ref="main"),
+                git=GitSource.parse(
+                    "https://ghp_secretvalue@example.com/s.git", ref="main"
+                ),
             )
         ],
         targets=[
-            SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "out", scope="custom")
+            SkillLocation(
+                format=AgentFormat.HERMES, path=tmp_path / "out", scope="custom"
+            )
         ],
     )
     path = save_config(
@@ -808,8 +833,7 @@ def test_a_helper_can_still_answer_with_its_credentials(tmp_path, monkeypatch):
     server, url = serve_auth_repo(tmp_path)
     helper = tmp_path / "helper.py"
     helper.write_text(
-        "import sys\n"
-        "sys.stdout.write('username=bot\\npassword=tok3n\\n')\n",
+        "import sys\nsys.stdout.write('username=bot\\npassword=tok3n\\n')\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
