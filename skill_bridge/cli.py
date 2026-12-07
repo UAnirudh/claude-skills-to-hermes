@@ -2535,11 +2535,16 @@ def paths_cmd(format_name: str, scope: str) -> None:
     """Print the default install path for an agent format."""
     fmt = _parse_format(format_name)
     load_exporters()
+    # A path is one value a script reads back, so the console must not wrap it
+    # at its width the way it wraps prose.
     if scope == "both":
         for name in ("global", "project"):
-            console.print(f"{name}: {escape(str(resolve_skill_path(fmt, scope=name)))}")
+            console.print(
+                f"{name}: {escape(str(resolve_skill_path(fmt, scope=name)))}",
+                soft_wrap=True,
+            )
         return
-    console.print(escape(str(resolve_skill_path(fmt, scope=scope))))
+    console.print(escape(str(resolve_skill_path(fmt, scope=scope))), soft_wrap=True)
 
 
 if __name__ == "__main__":
