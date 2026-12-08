@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
@@ -44,8 +44,11 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
+      # The floor is a tripwire, not a target: it sits a few points under the
+      # current total so ordinary refactoring does not fail the build, while a
+      # deleted test or an untested feature does.
       - name: Run tests
-        run: pytest -q --cov=skill_bridge --cov-report=term-missing
+        run: pytest -q --cov=skill_bridge --cov-report=term-missing --cov-fail-under=85
 
       - name: Check README harness table matches the exporters
         run: pytest -q tests/test_readme.py
