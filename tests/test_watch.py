@@ -477,6 +477,11 @@ def test_watch_says_when_a_plain_sync_leaves_an_edit_behind(home):
         text = path.read_text(encoding="utf-8")
         assert old in text, old
         path.write_text(text.replace(old, new), encoding="utf-8")
+        # File times come from a coarse clock on Windows, so an edit written
+        # right after the sync that wrote the copy can carry its timestamp and
+        # not look newer. A person edits a moment later, so say so here too.
+        later = path.stat().st_mtime_ns + 1_000_000_000
+        os.utime(path, ns=(later, later))
 
     edit(
         claude_skill,
