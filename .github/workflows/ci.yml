@@ -44,11 +44,11 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
-      # The floor is a tripwire, not a target: it sits a few points under the
-      # current total so ordinary refactoring does not fail the build, while a
-      # deleted test or an untested feature does.
+      # The floor is a tripwire, not a target: it sits about two points under
+      # the current total so ordinary refactoring does not fail the build, while
+      # a deleted test or an untested feature does.
       - name: Run tests
-        run: pytest -q --cov=skill_bridge --cov-report=term-missing --cov-fail-under=85
+        run: pytest -q --cov=skill_bridge --cov-report=term-missing --cov-fail-under=88
 
       - name: Check README harness table matches the exporters
         run: pytest -q tests/test_readme.py

@@ -16,7 +16,14 @@ from click.testing import CliRunner
 
 from skill_bridge.cli import main
 from skill_bridge.converter import convert_skill
-from skill_bridge.lint import SPECS, lint_matrix, lint_skill
+from skill_bridge.lint import (
+    MAX_DESCRIPTION,
+    MAX_NAME,
+    SPECS,
+    STAGING_PREFIX,
+    lint_matrix,
+    lint_skill,
+)
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import marker_path, write_marker
 
@@ -234,3 +241,198 @@ def test_the_matrix_option_checks_every_format(tmp_path):
     assert run.exit_code == 0, run.output
     assert run.output.count("0 error(s), 0 warning(s)") == 17
     assert "17 format(s) checked, 0 failed." in run.output
+
+
+# A copy the lint cannot read is still a copy it reports on: every early
+# return below names the problem instead of raising, so `lint` on a folder
+# keeps checking the skills beside the broken one.
+def test_a_missing_skill_md_is_a_layout_error(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    report = lint_skill(empty, AgentFormat.CODEX)
+
+    assert rules(report) == [("error", "layout")]
+    assert "SKILL.md is missing" in report.errors()[0].message
+
+
+def test_a_skill_md_that_is_not_utf8_is_reported_not_raised(tmp_path):
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_bytes(b"---\nname: demo\xff\n---\n\n# Demo\n")
+
+    report = lint_skill(skill_dir, AgentFormat.CODEX)
+
+    assert ("error", "layout") in rules(report)
+    assert "cannot be read" in report.errors()[0].message
+
+
+def test_a_file_that_does_not_open_with_a_block_is_an_error(tmp_path):
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("# Demo\n\nNo frontmatter.\n", encoding="utf-8")
+
+    report = lint_skill(skill_dir, AgentFormat.CODEX)
+
+    assert ("error", "frontmatter") in rules(report)
+    assert "must open with a --- block" in report.errors()[0].message
+
+
+def test_frontmatter_that_cannot_be_parsed_is_an_error(tmp_path):
+    # Broken YAML and a document that is not a mapping both come back as a
+    # finding: `yaml.safe_load` would otherwise raise out of the lint.
+    broken = tmp_path / "broken" / "demo"
+    broken.mkdir(parents=True)
+    (broken / "SKILL.md").write_text(
+        "---\nname: [demo\n---\n\n# Demo\n", encoding="utf-8"
+    )
+    listing = tmp_path / "listing" / "demo"
+    listing.mkdir(parents=True)
+    (listing / "SKILL.md").write_text(
+        "---\n- one\n- two\n---\n\n# Demo\n", encoding="utf-8"
+    )
+
+    for skill_dir in (broken, listing):
+        report = lint_skill(skill_dir, AgentFormat.CODEX)
+        assert ("error", "frontmatter") in rules(report), skill_dir
+        assert "cannot be parsed" in report.errors()[0].message
+
+
+def test_empty_frontmatter_is_an_error(tmp_path):
+    skill_dir = tmp_path / "demo"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text("---\n\n---\n\n# Demo\n", encoding="utf-8")
+
+    report = lint_skill(skill_dir, AgentFormat.CODEX)
+
+    assert ("error", "frontmatter") in rules(report)
+    assert "frontmatter is empty" in report.errors()[0].message
+
+
+def test_name_must_be_present_short_and_lowercase(tmp_path):
+    missing = write_skill(tmp_path / "missing", "description: Demo skill.\n")
+    too_long = f"name: {'a' * (MAX_NAME + 1)}\ndescription: Demo skill.\n"
+    long_name = write_skill(tmp_path / "long", too_long)
+    malformed = write_skill(
+        tmp_path / "malformed", "name: Demo_Skill\ndescription: Demo skill.\n"
+    )
+
+    report = lint_skill(missing, AgentFormat.CODEX)
+    assert rules(report) == [("error", "name")]
+    assert "name is required" in report.errors()[0].message
+
+    report = lint_skill(long_name, AgentFormat.CODEX)
+    assert rules(report) == [("error", "name")]
+    assert f"at most {MAX_NAME} characters" in report.errors()[0].message
+
+    report = lint_skill(malformed, AgentFormat.CODEX)
+    assert rules(report) == [("error", "name")]
+    assert "lowercase alphanumeric" in report.errors()[0].message
+
+
+def test_a_description_past_the_limit_is_an_error(tmp_path):
+    too_long = f"name: demo\ndescription: {'x' * (MAX_DESCRIPTION + 1)}\n"
+    skill_dir = write_skill(tmp_path, too_long)
+
+    report = lint_skill(skill_dir, AgentFormat.CODEX)
+
+    assert rules(report) == [("error", "description")]
+    assert f"at most {MAX_DESCRIPTION} characters" in report.errors()[0].message
+
+
+def test_typed_fields_keep_the_shape_their_harness_documents(tmp_path):
+    # paths is Claude Code's and Cursor's, triggers is Devin's, platforms is
+    # Hermes'. A scalar where a list belongs makes the harness ignore the key.
+    paths = write_skill(tmp_path / "paths", basic("paths: src/**\n"))
+    triggers = write_skill(tmp_path / "triggers", basic("triggers: model\n"))
+    platform_list = write_skill(tmp_path / "platforms", basic("platforms:\n  - beos\n"))
+    platform_scalar = write_skill(tmp_path / "scalar", basic("platforms: macos\n"))
+
+    assert ("error", "paths") in rules(lint_skill(paths, AgentFormat.CURSOR))
+    assert ("error", "triggers") in rules(lint_skill(triggers, AgentFormat.DEVIN))
+    for skill_dir in (platform_list, platform_scalar):
+        report = lint_skill(skill_dir, AgentFormat.HERMES)
+        assert ("error", "platforms") in rules(report), skill_dir
+
+
+def test_metadata_must_be_a_mapping_and_hermes_tags_a_list(tmp_path):
+    not_mapping = write_skill(tmp_path / "meta", basic("metadata: hello\n"))
+    tags = write_skill(
+        tmp_path / "tags", basic("metadata:\n  hermes:\n    tags: oncall\n")
+    )
+
+    assert ("error", "metadata") in rules(lint_skill(not_mapping, AgentFormat.CODEX))
+
+    report = lint_skill(tags, AgentFormat.HERMES)
+    assert rules(report) == [("error", "metadata.hermes")]
+    assert "tags must be a list" in report.errors()[0].message
+
+
+def test_the_carrier_reports_a_bad_shape_and_an_unknown_key(tmp_path):
+    not_mapping = write_skill(
+        tmp_path / "carrier", basic("metadata:\n  skill-bridge: nope\n")
+    )
+    bad_extra = write_skill(
+        tmp_path / "extra", basic("metadata:\n  skill-bridge:\n    extra: nope\n")
+    )
+    bad_manual = write_skill(
+        tmp_path / "manual",
+        basic("metadata:\n  skill-bridge:\n    manual-invocation: sometimes\n"),
+    )
+    unknown = write_skill(
+        tmp_path / "unknown", basic("metadata:\n  skill-bridge:\n    mystery: 1\n")
+    )
+
+    report = lint_skill(not_mapping, AgentFormat.CODEX)
+    assert rules(report) == [("error", "carrier")]
+    assert "must be a mapping" in report.errors()[0].message
+
+    report = lint_skill(bad_extra, AgentFormat.CODEX)
+    assert "extra must be a mapping" in report.errors()[0].message
+
+    report = lint_skill(bad_manual, AgentFormat.CODEX)
+    assert "manual-invocation must be true or false" in report.errors()[0].message
+
+    report = lint_skill(unknown, AgentFormat.CODEX)
+    assert rules(report) == [("warning", "carrier")]
+    assert "unknown carrier key(s): mystery" in report.warnings()[0].message
+
+
+def test_a_skill_with_no_body_is_an_error(tmp_path):
+    skill_dir = write_skill(tmp_path, basic(), body="")
+
+    report = lint_skill(skill_dir, AgentFormat.CODEX)
+
+    assert rules(report) == [("error", "body")]
+    assert "has no body" in report.errors()[0].message
+
+
+def test_a_staging_folder_or_a_nested_skill_is_a_layout_error(tmp_path):
+    staging = write_skill(tmp_path / "staging", basic())
+    (staging / f"{STAGING_PREFIX}1234").mkdir()
+    nested = write_skill(tmp_path / "nested", basic())
+    (nested / "inner").mkdir()
+    (nested / "inner" / "SKILL.md").write_text(
+        "---\nname: inner\n---\n\n# Inner\n", encoding="utf-8"
+    )
+
+    report = lint_skill(staging, AgentFormat.CODEX)
+    assert rules(report) == [("error", "layout")]
+    assert "staging folder" in report.errors()[0].message
+
+    report = lint_skill(nested, AgentFormat.CODEX)
+    assert rules(report) == [("error", "layout")]
+    assert "nested SKILL.md at inner/SKILL.md" in report.errors()[0].message
+
+
+def test_the_matrix_reports_a_source_it_cannot_convert(tmp_path):
+    # A folder with no SKILL.md cannot be converted into any format; all 17
+    # reports name the failure rather than the run raising out of it.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    reports = lint_matrix(empty)
+
+    assert len(reports) == len(FORMATS)
+    for fmt, report in reports.items():
+        assert ("error", "convert") in rules(report), fmt
