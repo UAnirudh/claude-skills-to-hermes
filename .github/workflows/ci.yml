@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4
@@ -44,11 +44,13 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
-      # The floor is a tripwire, not a target: it sits about two points under
-      # the current total so ordinary refactoring does not fail the build, while
-      # a deleted test or an untested feature does.
+      # Branches count too: a line can run while one side of its `if` never
+      # does, and that is the path a converter gets wrong. The floor is a
+      # tripwire, not a target: it sits two points under the current total
+      # (89% with branches) so ordinary refactoring does not fail the build,
+      # while a deleted test or an untested feature does.
       - name: Run tests
-        run: pytest -q --cov=skill_bridge --cov-report=term-missing --cov-fail-under=88
+        run: pytest -q --cov=skill_bridge --cov-branch --cov-report=term-missing --cov-fail-under=87
 
       - name: Check README harness table matches the exporters
         run: pytest -q tests/test_readme.py
@@ -791,3 +793,19 @@ jobs:
             --to hermes --to cursor -o "$RUNNER_TEMP/out"
           test -f "$RUNNER_TEMP/out/hermes/.hermes/skills/code-review/SKILL.md"
           test -f "$RUNNER_TEMP/out/cursor/.cursor/skills/code-review/SKILL.md"
+
+      # A source install builds the sdist, and it can be missing a file the
+      # wheel carries. Install it in a second empty environment and run the
+      # same commands, so a broken tarball fails here and not after a release.
+      - name: Install the sdist and run it
+        run: |
+          python -m venv "$RUNNER_TEMP/src"
+          bin="$RUNNER_TEMP/src/bin"
+          "$bin/python" -m pip install dist/*.tar.gz
+          "$bin/skill-bridge" --version
+          "$bin/skill-bridge" list-formats
+          "$bin/skill-bridge" validate examples/source-claude-code/code-review
+          "$bin/skill-bridge" convert examples/source-claude-code/code-review \
+            --to hermes --to cursor -o "$RUNNER_TEMP/src-out"
+          test -f "$RUNNER_TEMP/src-out/hermes/.hermes/skills/code-review/SKILL.md"
+          test -f "$RUNNER_TEMP/src-out/cursor/.cursor/skills/code-review/SKILL.md"
