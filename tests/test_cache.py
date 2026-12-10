@@ -226,9 +226,9 @@ def test_sweep_keeps_a_temporary_directory_it_cannot_inspect(tmp_path, monkeypat
             raise OSError("gone")
         return real_stat(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", gone)
-
-    cache._sweep(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", gone)
+        cache._sweep(tmp_path)
 
     assert ghost.exists()
 
