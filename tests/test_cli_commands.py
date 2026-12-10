@@ -197,7 +197,9 @@ def collision_tree(home) -> Path:
     return root
 
 
-def test_install_refuses_two_skills_that_share_one_destination(home):
+def test_install_refuses_two_skills_that_share_one_destination(home, monkeypatch):
+    # Wide enough that the refusal is not folded mid-sentence.
+    monkeypatch.setattr(cli.console, "width", 400)
     collision_tree(home)
 
     result = run("install", "--harness", "hermes")
@@ -207,7 +209,8 @@ def test_install_refuses_two_skills_that_share_one_destination(home):
     assert not (global_skill_root(AgentFormat.HERMES) / "demo").exists()
 
 
-def test_install_dry_run_reports_the_collision_it_would_hit(home):
+def test_install_dry_run_reports_the_collision_it_would_hit(home, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
     collision_tree(home)
 
     result = run("install", "--harness", "hermes", "--dry-run")
@@ -249,7 +252,8 @@ def test_uninstall_all_cleans_every_detected_harness(home):
     assert "Nothing to remove" in result.output
 
 
-def test_uninstall_checks_a_shared_override_path_once(home, tmp_path):
+def test_uninstall_checks_a_shared_override_path_once(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
     out = tmp_path / "out"
     out.mkdir()
 
@@ -269,7 +273,12 @@ def test_uninstall_checks_a_shared_override_path_once(home, tmp_path):
     assert "Nothing to remove" in result.output
 
 
-def test_uninstall_says_when_the_skill_directory_is_not_there(home, tmp_path):
+def test_uninstall_says_when_the_skill_directory_is_not_there(
+    home, tmp_path, monkeypatch
+):
+    # Wide enough that a long temporary path is not folded mid-word.
+    monkeypatch.setattr(cli.console, "width", 400)
+
     result = run(
         "uninstall", "--harness", "hermes", "--to-path", str(tmp_path / "nowhere")
     )
@@ -325,7 +334,8 @@ def test_doctor_fix_over_all_profiles_skips_a_clean_one(tmp_path, home):
     assert "All profiles:" not in result.output
 
 
-def test_adopt_dry_run_reports_a_collision(home):
+def test_adopt_dry_run_reports_a_collision(home, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
     collision_tree(home)
 
     result = run("adopt", "--to", "hermes", "--dry-run")
@@ -479,6 +489,7 @@ def test_convert_says_when_a_tree_holds_no_skill(tmp_path, home):
 
 
 def test_convert_reports_a_copy_it_may_not_replace(tmp_path, home, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
     skill = write_skill(tmp_path / "src", "demo")
     existing = ExistingCopy(
         path=tmp_path / "out" / "demo", generated=False, edited=False
@@ -592,6 +603,8 @@ def test_sync_labels_an_auto_import_profile(tmp_path, home):
 def test_sync_reports_two_skills_that_share_one_destination(
     tmp_path, home, monkeypatch
 ):
+    # Wide enough that the refusal is one line, as it is on a real terminal.
+    monkeypatch.setattr(cli.console, "width", 400)
     source, target = tmp_path / "src", tmp_path / "tgt"
     write_skill(source, "demo")
     config = write_config(tmp_path, source, target)
