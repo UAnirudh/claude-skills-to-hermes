@@ -202,6 +202,24 @@ def test_a_marker_naming_no_format_does_not_guess(tmp_path):
     assert cli._lint_target(skill, None) is None
 
 
+def test_importing_the_package_entry_point_runs_nothing():
+    """The guard keeps ``main`` out of the way when the file is only imported."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        runpy.run_module(
+            "skill_bridge.__main__", run_name="skill_bridge.__main__", alter_sys=False
+        )
+
+
+def test_running_the_package_as_a_script_runs_the_group(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["skill-bridge"])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with pytest.raises(SystemExit):
+            runpy.run_module("skill_bridge", run_name="__main__", alter_sys=False)
+
+
 def test_running_the_module_as_a_script_runs_the_group(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["skill-bridge"])
 
