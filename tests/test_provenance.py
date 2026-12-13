@@ -171,9 +171,7 @@ def test_an_unreadable_candidate_is_skipped_when_relocating(tmp_path, monkeypatc
 def test_write_marker_does_nothing_for_a_directory_that_is_gone(tmp_path):
     missing = tmp_path / "gone" / "demo"
 
-    result = write_marker(
-        missing, source_format=None, target_format=AgentFormat.HERMES
-    )
+    result = write_marker(missing, source_format=None, target_format=AgentFormat.HERMES)
 
     assert result == marker_path(missing)
     assert not result.exists()
