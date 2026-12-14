@@ -1413,8 +1413,28 @@ def test_a_bad_refresh_policy_is_one_line_and_not_a_traceback(tmp_path):
         on_refresh_failure="stop",
     )
 
-    for command in ("sync", "fetch", "doctor", "diff", "accept"):
+    for command in ("sync", "fetch", "doctor", "diff", "accept", "annotate"):
         result = CliRunner().invoke(main, [command, "-c", str(path)])
         assert result.exit_code == 1, (command, result.output)
         assert "on_refresh_failure must be one of" in result.output, command
         assert "Traceback" not in result.output, command
+
+
+def test_watch_explains_a_repository_it_cannot_check_out(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": str(tmp_path / "missing.git"),
+                "path": "skills",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    result = CliRunner().invoke(main, ["watch", "-c", str(path)])
+
+    assert result.exit_code == 1, result.output
+    assert "git clone failed" in result.output
+    assert "Traceback" not in result.output

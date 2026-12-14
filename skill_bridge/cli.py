@@ -1332,7 +1332,7 @@ def annotate_cmd(
             message = str(exc.args[0]) if exc.args else str(exc)
             console.print(f"[red]{escape(message)}[/red]")
             raise SystemExit(1) from exc
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, ValueError) as exc:
             console.print(f"[red]{escape(str(exc))}[/red]")
             raise SystemExit(1) from exc
         document = report_to_dict(diagnose(prof.targets), profile=prof.name)
@@ -2465,7 +2465,14 @@ def watch_cmd(
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
-    roots = watch_roots(prof)
+    try:
+        roots = watch_roots(prof)
+    except RemoteError as exc:
+        # A git source that cannot be checked out is not a watch with no roots:
+        # nothing would ever appear there, so the reason has to be said now
+        # rather than left to a traceback out of the checkout.
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
     label = "auto-detected harnesses" if prof.auto_sources else "sources"
     if roots:
         console.print(f"[bold]Watching[/bold] {label}:")
