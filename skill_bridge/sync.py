@@ -97,6 +97,7 @@ def profile_sources(
     on_refresh_failure: str | None = None,
     failures: list[RefreshFailure] | None = None,
     allow_fetch: bool = True,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[SkillLocation]:
     """Resolve a profile's source harnesses, expanding ``sources: auto``.
 
@@ -122,6 +123,7 @@ def profile_sources(
                 on_refresh_failure=policy,
                 failures=failures,
                 allow_fetch=allow_fetch,
+                lock_wait=lock_wait,
             )
             for loc in profile.sources
         ]
@@ -134,6 +136,7 @@ def profile_sources(
             on_refresh_failure=policy,
             failures=failures,
             allow_fetch=allow_fetch,
+            lock_wait=lock_wait,
         )
     ]
 
@@ -145,6 +148,7 @@ def _local(
     on_refresh_failure: str = "warn",
     failures: list[RefreshFailure] | None = None,
     allow_fetch: bool = True,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> SkillLocation:
     """``loc`` with a real directory, checking a git source out if needed."""
     if loc.git is None:
@@ -157,6 +161,7 @@ def _local(
             on_failure=on_refresh_failure,
             failures=failures,
             allow_fetch=allow_fetch,
+            lock_wait=lock_wait,
         ),
     )
 
@@ -1113,6 +1118,7 @@ def sync_profile(
     implicit_merge: bool = False,
     dry_run: bool = False,
     allow_fetch: bool = True,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[ConversionResult]:
     """Convert source skills (one or many harnesses) to all targets in a profile.
 
@@ -1147,6 +1153,7 @@ def sync_profile(
         on_refresh_failure=on_refresh_failure,
         failures=failures,
         allow_fetch=allow_fetch,
+        lock_wait=lock_wait,
     )
     if not sources:
         raise FileNotFoundError(
@@ -1241,6 +1248,7 @@ def run_sync(
             merge=merge,
             dry_run=dry_run,
             allow_fetch=allow_fetch,
+            lock_wait=lock_wait,
         )
 
 

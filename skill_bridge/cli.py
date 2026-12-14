@@ -2199,7 +2199,7 @@ def reverse_cmd(
     type=float,
     default=DEFAULT_LOCK_WAIT,
     show_default=True,
-    help="Seconds to wait for another run holding the profile lock",
+    help="Seconds to wait for another run holding the profile or checkout lock",
 )
 @click.pass_context
 def sync_cmd(
@@ -2379,12 +2379,20 @@ def sync_cmd(
         "fail stops the run (default: the profile's on_refresh_failure)"
     ),
 )
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding a checkout lock",
+)
 def fetch_cmd(
     profile: str | None,
     config: Path | None,
     refresh: bool,
     offline: bool,
     refresh_failure: str | None,
+    lock_timeout: float,
 ) -> None:
     """Check out the profile's git sources and print where they landed.
 
@@ -2423,6 +2431,7 @@ def fetch_cmd(
                 on_failure=policy,
                 failures=failures,
                 allow_fetch=not offline,
+                lock_wait=lock_timeout,
             )
         except RemoteError as exc:
             console.print(f"[red]{escape(loc.git.label)}[/red]")

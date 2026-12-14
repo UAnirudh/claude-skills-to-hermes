@@ -1,3 +1,3 @@
 """Skill Bridge — cross-agent skill format converter."""
 
-__version__ = "1.34.3"
+__version__ = "1.35.0"

@@ -12,6 +12,7 @@ import base64
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import warnings
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +36,7 @@ from skill_bridge.config import (
 )
 from skill_bridge.diff import diff_profile
 from skill_bridge.doctor import STALE, UNFETCHED, diagnose
+from skill_bridge.locking import LockTimeout
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import read_marker
 from skill_bridge.prune import pending_fetch, plan_removals, source_disappeared
@@ -44,6 +46,7 @@ from skill_bridge.remote import (
     _ssh_env,
     checkout,
     checkout_dir,
+    checkout_lock,
 )
 from skill_bridge.sync import collect_source_skills, run_sync, sync_profile
 from skill_bridge.watch import watch_roots
@@ -89,6 +92,38 @@ def commit_change(repo: Path, body: str) -> None:
     )
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "rewrite the skill")
+
+
+LOCK_HOLDER = textwrap.dedent(
+    """
+    import sys, time
+    from pathlib import Path
+    from skill_bridge.locking import exclusive_run
+
+    with exclusive_run(Path(sys.argv[1]), wait=0):
+        print("ready", flush=True)
+        time.sleep(float(sys.argv[2]))
+    """
+)
+
+
+def hold_checkout(source: GitSource) -> subprocess.Popen:
+    """A separate process holding this checkout's lock until it is stopped."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", LOCK_HOLDER, str(checkout_lock(source)), "60"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    assert process.stdout.readline().strip() == "ready"
+    return process
+
+
+def stop_holder(process: subprocess.Popen) -> None:
+    process.terminate()
+    process.wait(timeout=30)
+    if process.stdout is not None:
+        process.stdout.close()
 
 
 def has_ref(repo: Path, ref: str) -> bool:
@@ -569,6 +604,90 @@ def test_watch_roots_include_the_checkout(tmp_path):
     roots = watch_roots(profile)
 
     assert roots == [checkout_dir(git_source(repo)) / "skills"]
+
+
+# --- one lock per checkout ------------------------------------------------
+
+
+def test_a_clone_takes_the_checkouts_lock(tmp_path):
+    """Two runs must not clone the same repository into one folder at once."""
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    holder = hold_checkout(source)
+    try:
+        with pytest.raises(LockTimeout) as caught:
+            checkout(source, lock_wait=0)
+    finally:
+        stop_holder(holder)
+
+    assert "another skill-bridge run" in str(caught.value)
+    assert not (checkout_dir(source) / ".git").is_dir()
+
+
+def test_a_refresh_takes_the_checkouts_lock(tmp_path):
+    """A sync and a fetch must not update one checkout at the same time."""
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    commit_change(repo, "Rewritten instructions.")
+    holder = hold_checkout(source)
+    try:
+        with pytest.raises(LockTimeout):
+            checkout(source, refresh=True, lock_wait=0)
+    finally:
+        stop_holder(holder)
+
+    # The refresh never ran, so the next run finds the old content.
+    assert "Rewritten" not in read_skill(checkout(source))
+
+
+def test_two_refs_of_one_repository_take_different_locks(tmp_path):
+    repo = make_repo(tmp_path)
+    git(repo, "tag", "v1")
+
+    assert checkout_lock(git_source(repo, ref="v1")) != checkout_lock(git_source(repo))
+    assert checkout_lock(git_source(repo)).suffix == ".lock"
+    assert (
+        checkout_lock(git_source(repo)).parent == checkout_dir(git_source(repo)).parent
+    )
+
+
+def test_sync_reports_a_busy_checkout_lock(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    config = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+    holder = hold_checkout(source)
+    try:
+        with pytest.raises(LockTimeout):
+            run_sync(config_path=config, lock_wait=0)
+    finally:
+        stop_holder(holder)
+
+
+def test_fetch_reports_a_busy_checkout_lock(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+    holder = hold_checkout(source)
+    try:
+        result = CliRunner().invoke(
+            main, ["fetch", "-c", str(path), "--lock-timeout", "0"]
+        )
+    finally:
+        stop_holder(holder)
+
+    assert result.exit_code == 1, result.output
+    text = " ".join(result.output.split())
+    assert "another skill-bridge run" in text
+    assert "Traceback" not in text
 
 
 # --- the CLI ---------------------------------------------------------------

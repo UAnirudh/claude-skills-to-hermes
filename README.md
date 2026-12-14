@@ -90,6 +90,7 @@ Safety rules that make automatic import safe to re-run:
 * skills converted earlier are refreshed (not duplicated);
 * each conversion is staged in a temporary directory beside the skills folder and renamed into place, so an interrupted or concurrent sync can never leave a half-written skill behind, and staging folders a killed run left behind are swept by `sync` and `doctor` once they are a day old;
 * `sync`, `sync --prune` and `doctor --fix` take one lock per profile, so two runs serialize instead of interleaving: the second waits `--lock-timeout` seconds (10 by default) and then stops with the pid holding it. The lock is held by the operating system, so a run killed outright leaves nothing to clean up;
+* a clone or a refresh takes one lock per checkout, so `sync` and `fetch` cannot create or update the same repository at once. Two refs of one repository take different locks, because they read and write different folders;
 * a copy whose source was deleted or renamed can be removed with `sync --prune` (or `uninstall`), and a skill your harness wrote itself is never deleted;
 * both the marker and the config say **where the source sits inside the tree**, not only on this machine, so a repository with generated copies can be cloned to another path or another operating system and still find its sources: doctor checks the copies instead of calling them stale, and `sync --prune` does not delete them;
 * when several harnesses store skills in the same folder (`.agents/skills` is shared by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Cline, Amp, Zed, Kilo Code, Warp), the destination folder is never treated as a source;
@@ -311,6 +312,11 @@ branch a clone made from one. A profile on a branch that is gone fails with the
 ref named instead of converting the last content that branch had, and that
 failure is not the `on_refresh_failure` fallback: the remote answered, so the
 run stops whatever policy the profile sets.
+
+A clone or a refresh holds one lock for that checkout, so two runs on the same
+repository and ref take turns instead of cloning into or updating one folder at
+the same time. The second run waits `--lock-timeout` seconds (10 by default) and
+then stops with a message naming the lock, instead of a half-written folder.
 
 Git runs with terminal prompts disabled, with credential helpers told not to
 ask and with ssh in `BatchMode`, so a private repository needs credentials
@@ -543,7 +549,7 @@ skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
 skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--dry-run] [--force]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]
-skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--offline] [--refresh-failure warn|fail]   # check out the profile's git sources
+skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]

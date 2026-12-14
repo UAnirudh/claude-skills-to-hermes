@@ -41,6 +41,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from skill_bridge.cache import GIT_DIR, cache_root
+from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run
 
 #: Seconds a git command may take. A clone over a slow link is minutes; past
 #: this the network has stopped answering rather than being slow.
@@ -279,6 +280,19 @@ def checkout_dir(git: GitSource) -> Path:
     if git.ref:
         name = f"{name}-{_ref_slug(git.ref)}"
     return cache_root() / GIT_DIR / f"{name}-{digest}"
+
+
+def checkout_lock(git: GitSource) -> Path:
+    """The lock that guards this checkout, whether or not it exists yet.
+
+    It sits beside the checkout rather than inside it: a clone builds its tree
+    in a staging directory and moves it into place, and a lock inside the
+    directory would be moved away with the tree it guards. Two profiles on
+    different refs of one repository take different locks, because they read
+    and write different directories.
+    """
+    dest = checkout_dir(git)
+    return dest.parent / f"{dest.name}.lock"
 
 
 def _credentials(git: GitSource) -> tuple[str, str] | None:
@@ -547,6 +561,7 @@ def checkout(
     on_failure: str = "warn",
     failures: list[RefreshFailure] | None = None,
     allow_fetch: bool = True,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> Path:
     """The directory to read skills from, cloning or updating as needed.
 
@@ -564,6 +579,12 @@ def checkout(
     ``allow_fetch=False`` is `--offline`: an existing checkout is read as it
     stands and a missing one is an error naming the command that creates it,
     so the run never reaches the network — not even to clone.
+
+    A clone or a refresh holds one lock for this checkout, so `sync` and
+    `fetch` cannot create or update the same repository at once. ``lock_wait``
+    is how long to wait for the other run; past it, `LockTimeout` names the
+    lock that was busy. Reading the checkout afterwards is not guarded, and a
+    caller that needs a stable tree reads it the moment this returns.
     """
     policy = normalize_refresh_policy(on_failure)
     if refresh and not allow_fetch:
@@ -572,36 +593,38 @@ def checkout(
             "also ask for a refresh"
         )
     dest = checkout_dir(git)
-    if not (dest / ".git").is_dir():
-        if not allow_fetch:
-            raise RemoteError(
-                f"{git.label} is not checked out at {dest}, and --offline "
-                "does not fetch. Run skill-bridge fetch first, or drop --offline"
-            )
-        if dest.exists():
-            # A clone killed halfway leaves a directory with no repository in
-            # it; nothing in there is worth keeping and clone would refuse it.
-            _rmtree(dest)
-        _clone(git, dest)
-    elif refresh:
-        try:
-            _refresh(git, dest)
-        except RefNotFound:
-            # Not a refresh failure: the fetch worked and the repository no
-            # longer has the ref. The checkout still holds the content that
-            # was deleted, so it is not read as a fallback whatever the
-            # policy says.
-            raise
-        except RemoteError as exc:
-            failure = RefreshFailure(git, exc, dest)
-            if failures is not None:
-                failures.append(failure)
-            if policy == "fail":
+    with exclusive_run(checkout_lock(git), wait=lock_wait):
+        if not (dest / ".git").is_dir():
+            if not allow_fetch:
                 raise RemoteError(
-                    f"Could not refresh {git.label}: {exc}. Refusing to read "
-                    f"the checkout at {dest}, which may be stale "
-                    "(on_refresh_failure: fail)"
-                ) from exc
-            if failures is None:
-                warnings.warn(failure.describe(), RuntimeWarning, stacklevel=2)
+                    f"{git.label} is not checked out at {dest}, and --offline "
+                    "does not fetch. Run skill-bridge fetch first, or drop --offline"
+                )
+            if dest.exists():
+                # A clone killed halfway leaves a directory with no repository
+                # in it; nothing in there is worth keeping and clone would
+                # refuse it.
+                _rmtree(dest)
+            _clone(git, dest)
+        elif refresh:
+            try:
+                _refresh(git, dest)
+            except RefNotFound:
+                # Not a refresh failure: the fetch worked and the repository no
+                # longer has the ref. The checkout still holds the content that
+                # was deleted, so it is not read as a fallback whatever the
+                # policy says.
+                raise
+            except RemoteError as exc:
+                failure = RefreshFailure(git, exc, dest)
+                if failures is not None:
+                    failures.append(failure)
+                if policy == "fail":
+                    raise RemoteError(
+                        f"Could not refresh {git.label}: {exc}. Refusing to read "
+                        f"the checkout at {dest}, which may be stale "
+                        "(on_refresh_failure: fail)"
+                    ) from exc
+                if failures is None:
+                    warnings.warn(failure.describe(), RuntimeWarning, stacklevel=2)
     return _inside(git, dest)
