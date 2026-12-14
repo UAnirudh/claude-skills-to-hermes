@@ -299,8 +299,12 @@ could not update. Add `on_refresh_failure: fail` to the profile (or pass
 with exit status 1 instead; `warn`, the default, is what lets an offline machine
 still sync. CI should use `fail`: a warning can be missed, but a failed refresh
 then fails the job instead of converting a checkout that may be stale.
-`skill-bridge fetch` checks the sources out and prints where each one landed,
-which is the copy a run reads (`--refresh` fetches current commits first).
+A run that must not touch the network can pass `--offline` to `sync` or
+`fetch`: the checkouts already in the cache are read as they are, and a
+repository that was never fetched is an error naming `skill-bridge fetch`
+instead of a clone. `skill-bridge fetch` checks the sources out and prints
+where each one landed, which is the copy a run reads (`--refresh` fetches
+current commits first).
 
 Git runs with terminal prompts disabled, with credential helpers told not to
 ask and with ssh in `BatchMode`, so a private repository needs credentials
@@ -532,8 +536,8 @@ skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--sche
 skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
 skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--dry-run] [--force]
-skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--refresh-failure warn|fail] [--lock-timeout S]
-skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--refresh-failure warn|fail]   # check out the profile's git sources
+skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]
+skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--offline] [--refresh-failure warn|fail]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]

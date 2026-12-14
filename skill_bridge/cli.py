@@ -1149,7 +1149,7 @@ def doctor_cmd(
         message = str(exc.args[0]) if exc.args else str(exc)
         console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
@@ -1239,7 +1239,7 @@ def accept_cmd(
         message = str(exc.args[0]) if exc.args else str(exc)
         console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
@@ -1376,7 +1376,7 @@ def diff_cmd(
         message = str(exc.args[0]) if exc.args else str(exc)
         console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
@@ -2178,6 +2178,14 @@ def reverse_cmd(
     help="Sync every profile in the config, in turn",
 )
 @click.option(
+    "--offline",
+    is_flag=True,
+    help=(
+        "Use the checkouts already in the cache; never fetch or clone "
+        "(a missing one is an error)"
+    ),
+)
+@click.option(
     "--refresh-failure",
     type=click.Choice(["warn", "fail"]),
     default=None,
@@ -2201,6 +2209,7 @@ def sync_cmd(
     skill_name: str | None,
     prune: bool,
     dry_run: bool,
+    offline: bool,
     refresh_failure: str | None,
     prefer: str | None,
     newest: bool,
@@ -2236,6 +2245,7 @@ def sync_cmd(
                     skill_name=skill_name,
                     prune=prune,
                     dry_run=dry_run,
+                    offline=offline,
                     refresh_failure=refresh_failure,
                     prefer=prefer,
                     newest=newest,
@@ -2257,7 +2267,9 @@ def sync_cmd(
         message = str(exc.args[0]) if exc.args else str(exc)
         console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
+        # ValueError is the config itself: a key with a value it cannot use is
+        # one line to fix, not a traceback through the loader.
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
@@ -2290,6 +2302,7 @@ def sync_cmd(
             skill_name=skill_name,
             on_refresh_failure=refresh_failure,
             failures=failures,
+            allow_fetch=not offline,
             pick=pick,
             merge=merge,
             dry_run=dry_run,
@@ -2353,6 +2366,11 @@ def sync_cmd(
     help="Fetch each remote's current commit instead of reusing the checkout",
 )
 @click.option(
+    "--offline",
+    is_flag=True,
+    help="Only report checkouts already in the cache; never fetch or clone",
+)
+@click.option(
     "--refresh-failure",
     type=click.Choice(["warn", "fail"]),
     default=None,
@@ -2365,14 +2383,18 @@ def fetch_cmd(
     profile: str | None,
     config: Path | None,
     refresh: bool,
+    offline: bool,
     refresh_failure: str | None,
 ) -> None:
     """Check out the profile's git sources and print where they landed.
 
     `sync` does this itself; the command exists to make the checkout
     discoverable — which copy of a skill a run reads, and where to look when a
-    ref stops resolving.
+    ref stops resolving. `--offline` reports the checkouts the cache already
+    holds and fails on a repository that is not there, without fetching.
     """
+    if refresh and offline:
+        raise click.UsageError("Use --refresh or --offline, not both")
     try:
         cfg = load_config(config)
         prof = cfg.get_profile(profile)
@@ -2380,7 +2402,7 @@ def fetch_cmd(
         message = str(exc.args[0]) if exc.args else str(exc)
         console.print(f"[red]{escape(message)}[/red]")
         raise SystemExit(1) from exc
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
@@ -2396,7 +2418,11 @@ def fetch_cmd(
         assert loc.git is not None
         try:
             path = checkout(
-                loc.git, refresh=refresh, on_failure=policy, failures=failures
+                loc.git,
+                refresh=refresh,
+                on_failure=policy,
+                failures=failures,
+                allow_fetch=not offline,
             )
         except RemoteError as exc:
             console.print(f"[red]{escape(loc.git.label)}[/red]")
@@ -2431,7 +2457,11 @@ def watch_cmd(
     try:
         cfg = load_config(config)
         prof = cfg.get_profile(profile)
-    except FileNotFoundError as exc:
+    except KeyError as exc:
+        message = str(exc.args[0]) if exc.args else str(exc)
+        console.print(f"[red]{escape(message)}[/red]")
+        raise SystemExit(1) from exc
+    except (FileNotFoundError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 

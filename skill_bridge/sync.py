@@ -96,6 +96,7 @@ def profile_sources(
     refresh: bool = False,
     on_refresh_failure: str | None = None,
     failures: list[RefreshFailure] | None = None,
+    allow_fetch: bool = True,
 ) -> list[SkillLocation]:
     """Resolve a profile's source harnesses, expanding ``sources: auto``.
 
@@ -120,6 +121,7 @@ def profile_sources(
                 refresh=refresh,
                 on_refresh_failure=policy,
                 failures=failures,
+                allow_fetch=allow_fetch,
             )
             for loc in profile.sources
         ]
@@ -131,6 +133,7 @@ def profile_sources(
             refresh=refresh,
             on_refresh_failure=policy,
             failures=failures,
+            allow_fetch=allow_fetch,
         )
     ]
 
@@ -141,6 +144,7 @@ def _local(
     refresh: bool = False,
     on_refresh_failure: str = "warn",
     failures: list[RefreshFailure] | None = None,
+    allow_fetch: bool = True,
 ) -> SkillLocation:
     """``loc`` with a real directory, checking a git source out if needed."""
     if loc.git is None:
@@ -152,6 +156,7 @@ def _local(
             refresh=refresh,
             on_failure=on_refresh_failure,
             failures=failures,
+            allow_fetch=allow_fetch,
         ),
     )
 
@@ -1107,6 +1112,7 @@ def sync_profile(
     merge: bool = False,
     implicit_merge: bool = False,
     dry_run: bool = False,
+    allow_fetch: bool = True,
 ) -> list[ConversionResult]:
     """Convert source skills (one or many harnesses) to all targets in a profile.
 
@@ -1123,6 +1129,8 @@ def sync_profile(
     for the strict behaviour without editing the config it shares. ``failures``
     collects each repository that could not be refreshed, for the caller to
     report: the default policy keeps the last checkout and only says so.
+    ``allow_fetch=False`` is `--offline`: the checkouts in the cache are used
+    as they are, and one that is missing is an error rather than a clone.
     """
     if merge and pick is not None:
         raise ValueError("Use pick or merge, not both")
@@ -1132,9 +1140,13 @@ def sync_profile(
 
     sources = profile_sources(
         profile,
-        refresh=True,
+        # Offline means the cache is the source of truth for this run, so there
+        # is nothing to refresh: fetching is what `--offline` turns off, and a
+        # refresh without it would only be a network call by another name.
+        refresh=allow_fetch,
         on_refresh_failure=on_refresh_failure,
         failures=failures,
+        allow_fetch=allow_fetch,
     )
     if not sources:
         raise FileNotFoundError(
@@ -1213,6 +1225,7 @@ def run_sync(
     pick: SourcePick | None = None,
     merge: bool = False,
     dry_run: bool = False,
+    allow_fetch: bool = True,
     lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[ConversionResult]:
     """Convert every source to every target, under the profile's run lock."""
@@ -1227,6 +1240,7 @@ def run_sync(
             pick=pick,
             merge=merge,
             dry_run=dry_run,
+            allow_fetch=allow_fetch,
         )
 
 

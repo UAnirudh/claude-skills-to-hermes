@@ -499,6 +499,7 @@ def checkout(
     refresh: bool = False,
     on_failure: str = "warn",
     failures: list[RefreshFailure] | None = None,
+    allow_fetch: bool = True,
 ) -> Path:
     """The directory to read skills from, cloning or updating as needed.
 
@@ -512,10 +513,24 @@ def checkout(
     saying so. A caller that passes ``failures`` gets the attempt recorded
     there and reports it itself, which is why this module then stays quiet;
     without it the failure is a warning, for callers that print nothing.
+
+    ``allow_fetch=False`` is `--offline`: an existing checkout is read as it
+    stands and a missing one is an error naming the command that creates it,
+    so the run never reaches the network — not even to clone.
     """
     policy = normalize_refresh_policy(on_failure)
+    if refresh and not allow_fetch:
+        raise ValueError(
+            "--offline reads the checkouts already in the cache; it cannot "
+            "also ask for a refresh"
+        )
     dest = checkout_dir(git)
     if not (dest / ".git").is_dir():
+        if not allow_fetch:
+            raise RemoteError(
+                f"{git.label} is not checked out at {dest}, and --offline "
+                "does not fetch. Run skill-bridge fetch first, or drop --offline"
+            )
         if dest.exists():
             # A clone killed halfway leaves a directory with no repository in
             # it; nothing in there is worth keeping and clone would refuse it.

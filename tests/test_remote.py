@@ -1303,3 +1303,118 @@ def test_the_fetch_command_can_fail_on_a_stale_checkout(tmp_path):
 
     assert result.exit_code == 1, result.output
     assert "Could not refresh" in result.output
+
+
+# --- reading the cache without the network ---------------------------------
+
+
+def test_offline_reads_the_checkout_it_already_has(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    first = checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+
+    path = checkout(source, allow_fetch=False, failures=failures)
+
+    assert path == first
+    assert failures == []  # nothing was attempted, so nothing failed
+    assert "Read the diff." in read_skill(path)
+
+
+def test_offline_will_not_clone_a_missing_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+
+    with pytest.raises(RemoteError, match="--offline") as caught:
+        checkout(git_source(repo, subdir="skills"), allow_fetch=False)
+
+    assert "skill-bridge fetch" in str(caught.value)
+    assert not checkout_dir(git_source(repo, subdir="skills")).exists()
+
+
+def test_offline_cannot_also_ask_for_a_refresh(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+
+    with pytest.raises(ValueError, match="--offline"):
+        checkout(source, refresh=True, allow_fetch=False)
+
+
+def test_sync_offline_uses_the_cache_and_does_not_fetch(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main, ["sync", "-c", str(tmp_path / "skill-bridge.yaml"), "--offline"]
+    )
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Could not refresh" not in printed
+    assert "Synced 1 conversion(s)" in printed
+
+
+def test_sync_offline_names_the_checkout_that_is_missing(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    result = CliRunner().invoke(main, ["sync", "-c", str(path), "--offline"])
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "--offline" in printed
+    assert "skill-bridge fetch" in printed
+
+
+def test_fetch_offline_reports_a_checkout_it_did_not_fetch(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main, ["fetch", "-c", str(tmp_path / "skill-bridge.yaml"), "--offline"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "git source(s) ready" in result.output
+    assert "Could not refresh" not in result.output
+
+
+def test_fetch_offline_refuses_a_refresh(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "fetch",
+            "-c",
+            str(tmp_path / "skill-bridge.yaml"),
+            "--offline",
+            "--refresh",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "--offline" in result.output
+
+
+def test_a_bad_refresh_policy_is_one_line_and_not_a_traceback(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": "https://example.com/s.git"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        on_refresh_failure="stop",
+    )
+
+    for command in ("sync", "fetch", "doctor", "diff", "accept"):
+        result = CliRunner().invoke(main, [command, "-c", str(path)])
+        assert result.exit_code == 1, (command, result.output)
+        assert "on_refresh_failure must be one of" in result.output, command
+        assert "Traceback" not in result.output, command
