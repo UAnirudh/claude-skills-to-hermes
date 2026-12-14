@@ -76,7 +76,11 @@ def ensure_hermes_sections(body: str) -> tuple[str, list[str]]:
         )
         warnings.append("Added '## When to Use' section (Hermes recommendation)")
 
-    if "## procedure" not in lower and "## instructions" not in lower and "## workflow" not in lower:
+    if (
+        "## procedure" not in lower
+        and "## instructions" not in lower
+        and "## workflow" not in lower
+    ):
         # Body likely already has steps — don't duplicate heavily
         pass
 
@@ -126,7 +130,9 @@ class HermesExporter(FormatExporter):
                     yaml.safe_dump({"settings": {}}, sort_keys=False),
                     encoding="utf-8",
                 )
-                warnings.append("Created placeholder config.yaml for Hermes config metadata")
+                warnings.append(
+                    "Created placeholder config.yaml for Hermes config metadata"
+                )
 
         return ConversionResult(bundle.root, self.format_id, dest, name, warnings)
 

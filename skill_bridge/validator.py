@@ -33,14 +33,18 @@ class ValidationReport:
         return [i for i in self.issues if i.level == "warning"]
 
 
-def validate_skill(bundle: SkillBundle, *, strict_dir_name: bool = True) -> ValidationReport:
+def validate_skill(
+    bundle: SkillBundle, *, strict_dir_name: bool = True
+) -> ValidationReport:
     report = ValidationReport(skill_name=bundle.name)
     name = bundle.name
 
     if not name:
         report.issues.append(ValidationIssue("error", "name", "name is required"))
     elif len(name) > 64:
-        report.issues.append(ValidationIssue("error", "name", "name must be at most 64 characters"))
+        report.issues.append(
+            ValidationIssue("error", "name", "name must be at most 64 characters")
+        )
     elif not NAME_RE.match(name):
         report.issues.append(
             ValidationIssue(
@@ -61,10 +65,14 @@ def validate_skill(bundle: SkillBundle, *, strict_dir_name: bool = True) -> Vali
 
     desc = bundle.description
     if not desc:
-        report.issues.append(ValidationIssue("error", "description", "description is required"))
+        report.issues.append(
+            ValidationIssue("error", "description", "description is required")
+        )
     elif len(desc) > 1024:
         report.issues.append(
-            ValidationIssue("error", "description", "description must be at most 1024 characters")
+            ValidationIssue(
+                "error", "description", "description must be at most 1024 characters"
+            )
         )
     elif len(desc) < 20:
         report.issues.append(
@@ -88,7 +96,9 @@ def validate_skill(bundle: SkillBundle, *, strict_dir_name: bool = True) -> Vali
     compatibility = bundle.frontmatter.get("compatibility")
     if compatibility and len(str(compatibility)) > 500:
         report.issues.append(
-            ValidationIssue("error", "compatibility", "compatibility must be at most 500 characters")
+            ValidationIssue(
+                "error", "compatibility", "compatibility must be at most 500 characters"
+            )
         )
 
     return report

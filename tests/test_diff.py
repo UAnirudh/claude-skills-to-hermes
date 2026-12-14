@@ -8,8 +8,8 @@ from click.testing import CliRunner
 
 from skill_bridge import cache
 from skill_bridge.cli import main
-from skill_bridge.diff import diff_profile, render
 from skill_bridge.config import load_config
+from skill_bridge.diff import diff_profile, render
 from skill_bridge.sync import run_sync
 from tests.test_annotations import SKILL, write_project
 

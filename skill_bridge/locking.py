@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Iterator
+from typing import IO
 
 #: Created beside the config, so every run of that profile agrees on it.
 LOCK_FILENAME = ".skill-bridge.lock"

@@ -21,8 +21,8 @@ from skill_bridge.config import load_config
 from skill_bridge.doctor import (
     EDITED,
     LOSSY,
-    OUTDATED,
     OUT_OF_SYNC,
+    OUTDATED,
     _version_key,
     diagnose,
 )

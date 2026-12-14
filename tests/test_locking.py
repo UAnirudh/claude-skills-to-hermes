@@ -96,18 +96,18 @@ def stop(process: subprocess.Popen, *, kill: bool = False) -> None:
 
 
 def test_the_lock_sits_beside_the_config(tmp_path):
-    assert lock_path(tmp_path / "skill-bridge.yaml") == (
-        tmp_path / ".skill-bridge.lock"
-    ).resolve()
+    assert (
+        lock_path(tmp_path / "skill-bridge.yaml")
+        == (tmp_path / ".skill-bridge.lock").resolve()
+    )
 
 
 def test_a_nested_run_passes_straight_through(tmp_path):
     """doctor --fix prunes and then syncs while holding one lock."""
     path = tmp_path / ".skill-bridge.lock"
 
-    with exclusive_run(path, wait=0):
-        with exclusive_run(path, wait=0):
-            acquired = True
+    with exclusive_run(path, wait=0), exclusive_run(path, wait=0):
+        acquired = True
 
     assert acquired
 

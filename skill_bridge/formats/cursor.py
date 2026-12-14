@@ -44,7 +44,9 @@ class CursorExporter(FormatExporter):
         if explicit_only:
             fm["disable-model-invocation"] = True
 
-        (dest / "SKILL.md").write_text(render_skill_md(fm, bundle.body), encoding="utf-8")
+        (dest / "SKILL.md").write_text(
+            render_skill_md(fm, bundle.body), encoding="utf-8"
+        )
         return ConversionResult(bundle.root, self.format_id, dest, name, warnings)
 
 

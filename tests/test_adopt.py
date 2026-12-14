@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from skill_bridge import agent_paths
+from skill_bridge import agent_paths, cli
 from skill_bridge.adopt import plan_adopt, run_adopt, source_roots
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main
@@ -77,7 +77,10 @@ def test_shared_agents_folder_is_not_copied_into_itself(home):
 
     assert report.items == []
     target_real = os.path.realpath(global_skill_root(AgentFormat.AMP))
-    assert all(os.path.realpath(root) != target_real for _, root in source_roots(AgentFormat.AMP))
+    assert all(
+        os.path.realpath(root) != target_real
+        for _, root in source_roots(AgentFormat.AMP)
+    )
 
 
 def test_duplicate_names_are_imported_once(home):
@@ -90,9 +93,51 @@ def test_duplicate_names_are_imported_once(home):
     assert report.count("skip") == 1
 
 
+def test_adopt_refuses_two_skills_of_one_name_in_one_tree(home):
+    root = global_skill_root(AgentFormat.CLAUDE_CODE)
+    for folder in ("a", "b"):
+        skill = root / folder
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: same-skill\ndescription: One of two copies.\n---\n\n"
+            f"# From {folder}\n",
+            encoding="utf-8",
+        )
+
+    result = CliRunner().invoke(main, ["adopt", "--to", "hermes"])
+
+    assert result.exit_code == 1, result.output
+    assert "bothconverttothesamefolder" in "".join(result.output.split())
+    # One of the two is not imported: the tree is refused as a whole.
+    assert not (global_skill_root(AgentFormat.HERMES) / "same-skill").exists()
+
+
+def test_cli_adopt_keeps_brackets_in_a_source_path(tmp_path, monkeypatch):
+    """A skip reason quotes the harness path it already imported from."""
+    home = tmp_path / "home [old]"
+    home.mkdir()
+    monkeypatch.setattr(agent_paths, "user_home", lambda: home)
+    # Wide enough that a long path is not folded mid-token by the reporter.
+    monkeypatch.setattr(cli.console, "width", 400)
+    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "demo")
+    write_skill(global_skill_root(AgentFormat.CURSOR), "demo")
+
+    result = CliRunner().invoke(main, ["adopt", "--to", "hermes"])
+
+    assert result.exit_code == 0, result.output
+    reason = next(
+        line for line in result.output.splitlines() if "already importing" in line
+    )
+    assert "home [old]" in reason, result.output
+
+
 def test_native_skill_is_protected_unless_forced(home):
-    write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "protected", body="# Upstream\n")
-    native = write_skill(global_skill_root(AgentFormat.HERMES), "protected", body="# Mine\n")
+    write_skill(
+        global_skill_root(AgentFormat.CLAUDE_CODE), "protected", body="# Upstream\n"
+    )
+    native = write_skill(
+        global_skill_root(AgentFormat.HERMES), "protected", body="# Mine\n"
+    )
 
     report = run_adopt(AgentFormat.HERMES)
     assert report.count("skip") == 1
@@ -175,7 +220,9 @@ def test_project_scope_auto_import_config_targets_project(tmp_path, monkeypatch,
     assert not global_skill_root(AgentFormat.HERMES).exists()
 
 
-def test_project_scope_auto_import_config_uses_project_sources(tmp_path, monkeypatch, home):
+def test_project_scope_auto_import_config_uses_project_sources(
+    tmp_path, monkeypatch, home
+):
     project = tmp_path / "repo"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -188,7 +235,9 @@ def test_project_scope_auto_import_config_uses_project_sources(tmp_path, monkeyp
     assert profile.sources[0].path == project / ".gemini" / "skills"
 
 
-def test_reinstall_with_new_scope_moves_the_auto_import_profile(tmp_path, monkeypatch, home):
+def test_reinstall_with_new_scope_moves_the_auto_import_profile(
+    tmp_path, monkeypatch, home
+):
     """A re-run with another scope must move the profile, not keep both targets."""
     project = tmp_path / "repo"
     project.mkdir()
@@ -199,7 +248,9 @@ def test_reinstall_with_new_scope_moves_the_auto_import_profile(tmp_path, monkey
 
     first = CliRunner().invoke(main, ["install", "--harness", "hermes", "--no-sync"])
     assert first.exit_code == 0, first.output
-    assert load_config(cfg_path).get_profile(None).targets[0].path == global_skill_root(AgentFormat.HERMES)
+    assert load_config(cfg_path).get_profile(None).targets[0].path == global_skill_root(
+        AgentFormat.HERMES
+    )
 
     second = CliRunner().invoke(
         main, ["install", "--harness", "hermes", "--scope", "project", "--no-sync"]
@@ -215,7 +266,9 @@ def test_reinstall_with_new_scope_moves_the_auto_import_profile(tmp_path, monkey
     assert (project / ".hermes" / "skills" / "project-skill" / "SKILL.md").is_file()
 
 
-def test_reinstall_warns_when_config_has_no_auto_import_profile(tmp_path, monkeypatch, home):
+def test_reinstall_warns_when_config_has_no_auto_import_profile(
+    tmp_path, monkeypatch, home
+):
     project = tmp_path / "repo"
     project.mkdir()
     monkeypatch.chdir(project)
@@ -252,7 +305,16 @@ def test_reinstall_warns_when_config_has_no_auto_import_profile(tmp_path, monkey
     assert list(loaded.profiles) == ["mine"]
 
     forced = CliRunner().invoke(
-        main, ["install", "--harness", "hermes", "--scope", "project", "--force", "--no-sync"]
+        main,
+        [
+            "install",
+            "--harness",
+            "hermes",
+            "--scope",
+            "project",
+            "--force",
+            "--no-sync",
+        ],
     )
     assert forced.exit_code == 0, forced.output
     assert list(load_config(cfg_path).profiles) == ["auto-import"]
@@ -328,7 +390,9 @@ def test_install_into_every_harness(target, home):
     report = run_adopt(target)
 
     expected = {f"from-{fmt.value}" for fmt in by_root.values()}
-    assert {item.skill_name for item in report.items if item.action == "import"} == expected
+    assert {
+        item.skill_name for item in report.items if item.action == "import"
+    } == expected
     for name in expected:
         dest = report.target_root / name
         assert (dest / "SKILL.md").is_file()

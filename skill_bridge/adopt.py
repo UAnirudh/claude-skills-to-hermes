@@ -11,7 +11,9 @@ Safety rules:
   ``force``;
 * a source directory that is also the destination directory is skipped, so
   harnesses sharing ``.agents/skills`` cannot recursively copy into themselves;
-* duplicate skill names across harnesses are imported once, first one wins.
+* duplicate skill names across harnesses are imported once, first one wins;
+* two skills of one name in the *same* harness tree are refused instead:
+  importing one would drop the other, and only the user can pick.
 """
 
 from __future__ import annotations
@@ -21,7 +23,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from skill_bridge.agent_paths import resolve_skill_path
-from skill_bridge.converter import convert_skill
+from skill_bridge.converter import (
+    DestinationClash,
+    DuplicateDestinationsError,
+    convert_skill,
+)
 from skill_bridge.formats.base import load_exporters
 from skill_bridge.models import AgentFormat, ConversionResult
 from skill_bridge.parser import find_skills, load_skill
@@ -101,6 +107,8 @@ class AdoptReport:
     target_root: Path
     items: list[AdoptItem] = field(default_factory=list)
     results: list[ConversionResult] = field(default_factory=list)
+    #: Folders two skills of one harness tree would be imported into.
+    clashes: list[DestinationClash] = field(default_factory=list)
 
     def selected(self) -> list[AdoptItem]:
         return [item for item in self.items if item.action in WRITE_ACTIONS]
@@ -134,7 +142,7 @@ def plan_adopt(
     report = AdoptReport(target_format=target_format, target_root=target_root)
 
     target_real = os.path.realpath(target_root)
-    taken: dict[str, Path] = {}
+    taken: dict[str, tuple[Path, Path]] = {}
     seen_paths: set[str] = set()
 
     for fmt, root in source_roots(
@@ -171,6 +179,18 @@ def plan_adopt(
             destination = target_root / name
 
             if name in taken:
+                first_dir, first_root = taken[name]
+                if os.path.realpath(first_root) == os.path.realpath(root):
+                    # One harness tree holding two skills of one name: the
+                    # second would land in the folder the first takes, so the
+                    # run refuses rather than importing one and dropping the
+                    # other. Two harnesses mirroring a name still import it
+                    # once, which is what adopt is for.
+                    report.clashes.append(
+                        DestinationClash(
+                            path=destination, skills=[first_dir, skill_dir]
+                        )
+                    )
                 report.items.append(
                     AdoptItem(
                         skill_name=name,
@@ -178,11 +198,11 @@ def plan_adopt(
                         source_dir=skill_dir,
                         destination=destination,
                         action=ACTION_SKIP,
-                        reason=f"duplicate name; already importing from {taken[name]}",
+                        reason=f"duplicate name; already importing from {first_dir}",
                     )
                 )
                 continue
-            taken[name] = skill_dir
+            taken[name] = (skill_dir, root)
 
             if not destination.exists():
                 action, reason = ACTION_IMPORT, ""
@@ -231,6 +251,8 @@ def run_adopt(
         target_path=target_path,
         force=force,
     )
+    if report.clashes and not dry_run:
+        raise DuplicateDestinationsError(report.clashes)
     if dry_run:
         return report
 

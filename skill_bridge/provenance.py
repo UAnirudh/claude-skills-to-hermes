@@ -162,9 +162,10 @@ def resolve_source(
     # When it cannot be found anywhere, the recorded path is still the answer:
     # callers check that it exists and conclude the source is gone, which is
     # what a marker with no relative path could always prove.
-    return _relocated(
-        skill_dir, str(data.get("source-rel") or ""), data.get("source-sha")
-    ) or recorded
+    return (
+        _relocated(skill_dir, str(data.get("source-rel") or ""), data.get("source-sha"))
+        or recorded
+    )
 
 
 def write_marker(
@@ -176,6 +177,7 @@ def write_marker(
     source_hash: str | None = None,
     output_hash: str | None = None,
     source_git: dict[str, Any] | None = None,
+    local_changes: bool = False,
 ) -> Path:
     if not Path(skill_dir).is_dir():
         return marker_path(skill_dir)
@@ -200,6 +202,11 @@ def write_marker(
         # lets a copy whose checkout is not on the machine say "not fetched
         # yet" instead of looking like a skill whose source was deleted.
         data["source-git"] = dict(source_git)
+    if local_changes:
+        # The copy carries work that its source does not have — a merge of two
+        # edited copies, say — so a later source change is reported for a
+        # decision instead of being refreshed over the top of it.
+        data["local-changes"] = True
     return _dump_marker(skill_dir, data)
 
 

@@ -15,7 +15,15 @@ from skill_bridge.annotations import (
 )
 from skill_bridge.cli import main
 from skill_bridge.sync import run_sync
-from tests.test_annotations import COPY, DETAIL, finding, report, write_project
+from tests.test_annotations import (
+    COPY,
+    DETAIL,
+    check_finding,
+    check_report,
+    finding,
+    report,
+    write_project,
+)
 
 LEVELS = {
     "stale": "error",
@@ -105,16 +113,16 @@ def test_a_finding_without_files_falls_back_to_the_copy_skill_md():
     result = only_result(report(finding("stale", "source directory was deleted")))
 
     assert location_of(result) == (COPY, 1)
-    assert result["message"]["text"] == (
-        "demo (hermes): source directory was deleted"
-    )
+    assert result["message"]["text"] == ("demo (hermes): source directory was deleted")
 
 
 def test_a_line_is_never_below_one():
     result = only_result(
         report(
             finding(
-                files=[{"name": "SKILL.md", "status": "changed", "line": 0, "file": COPY}]
+                files=[
+                    {"name": "SKILL.md", "status": "changed", "line": 0, "file": COPY}
+                ]
             )
         )
     )
@@ -156,7 +164,12 @@ def test_the_fingerprint_follows_the_file_not_the_line():
             report(
                 finding(
                     files=[
-                        {"name": "SKILL.md", "status": "changed", "line": line, "file": COPY}
+                        {
+                            "name": "SKILL.md",
+                            "status": "changed",
+                            "line": line,
+                            "file": COPY,
+                        }
                     ]
                 )
             )
@@ -171,7 +184,8 @@ def test_a_different_file_is_a_different_alert():
         return only_result(report(finding(file=path)))
 
     assert (
-        at(COPY)["partialFingerprints"] != at("C:/t/other/SKILL.md")["partialFingerprints"]
+        at(COPY)["partialFingerprints"]
+        != at("C:/t/other/SKILL.md")["partialFingerprints"]
     )
 
 
@@ -199,6 +213,19 @@ def test_an_unknown_kind_is_still_a_valid_result():
     assert result["message"]["text"] == "demo (hermes): something new"
 
 
+def test_a_check_document_is_one_rule_per_rule_at_its_own_line():
+    result = only_result(
+        check_report(
+            check_finding("lossy", "allowed-tools", "codex cannot express this", line=4)
+        )
+    )
+
+    assert result["ruleId"] == "skill-bridge/allowed-tools"
+    assert result["level"] == "warning"
+    assert result["message"]["text"] == "codex cannot express this"
+    assert location_of(result) == ("C:/t/skills/demo/SKILL.md", 4)
+
+
 def test_the_cli_writes_sarif_from_a_file(tmp_path):
     path = tmp_path / "report.json"
     path.write_text(
@@ -206,7 +233,12 @@ def test_the_cli_writes_sarif_from_a_file(tmp_path):
             report(
                 finding(
                     files=[
-                        {"name": "SKILL.md", "status": "changed", "line": 9, "file": COPY}
+                        {
+                            "name": "SKILL.md",
+                            "status": "changed",
+                            "line": 9,
+                            "file": COPY,
+                        }
                     ]
                 )
             )

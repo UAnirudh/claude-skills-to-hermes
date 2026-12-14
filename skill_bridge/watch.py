@@ -5,10 +5,21 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from skill_bridge.config import SyncProfile, load_config
-from skill_bridge.sync import profile_sources, sync_profile
+import yaml
+
+from skill_bridge.config import SkillLocation, SyncProfile, load_config
+from skill_bridge.models import ConversionResult
+from skill_bridge.prune import RemovalItem, apply_removals, plan_removals
+from skill_bridge.sync import (
+    merge_written,
+    profile_sources,
+    sources_include_targets,
+    sync_changed_skill,
+    sync_profile,
+)
 
 #: How often to look for harness directories that appeared after startup.
 RESCAN_SECONDS = 2.0
@@ -20,6 +31,9 @@ WATCHED_SUFFIXES = {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".toml"}
 #: watchdog reports plain reads too. Reacting to those makes a sync trigger
 #: itself, because syncing reads the source SKILL.md (infinite loop).
 WRITE_EVENT_TYPES = {"created", "modified", "moved", "deleted"}
+
+#: A path that went away. A generated copy elsewhere may now be an orphan.
+REMOVAL_EVENT_TYPES = {"deleted", "moved"}
 
 
 def _try_watchdog():
@@ -51,8 +65,17 @@ def watch_roots(profile: SyncProfile) -> list[Path]:
     Destination directories are excluded: several harnesses share
     ``.agents/skills``, and watching the output would make a sync trigger
     itself forever.
+
+    The exception is an ``install --all`` profile, whose targets are also its
+    only sources: excluding them would leave nothing to watch. Those roots are
+    watched, and the handler ignores the files its own sync just wrote
+    (:meth:`SkillWatchHandler.should_react`), so a change fans out once instead
+    of re-triggering itself.
     """
-    targets = {os.path.realpath(target.path) for target in profile.targets}
+    if sources_include_targets(profile):
+        targets: set[str] = set()
+    else:
+        targets = {os.path.realpath(target.path) for target in profile.targets}
     roots: list[Path] = []
     seen: set[str] = set()
 
@@ -99,10 +122,16 @@ class _RootWatcher:
         except (KeyError, OSError):
             pass  # already gone: the kernel dropped it with the directory
 
-    def refresh(self) -> bool:
-        """Watch new roots, forget vanished ones. True if a root was added."""
+    def refresh(self) -> list[Path]:
+        """Watch exactly the roots the profile names; returns those just armed.
+
+        A root that vanished is dropped, and so is one the profile no longer
+        covers: editing the config of a running watch changes its sources, and
+        the ones it stopped naming must stop feeding it.
+        """
+        wanted = {os.path.realpath(root): root for root in watch_roots(self.profile)}
         for real, watch in list(self.watches.items()):
-            if Path(real).is_dir():
+            if real in wanted and Path(real).is_dir():
                 continue
             try:
                 self.observer.unschedule(watch)
@@ -110,9 +139,8 @@ class _RootWatcher:
                 pass  # already gone: the kernel dropped it with the directory
             del self.watches[real]
 
-        added = False
-        for root in watch_roots(self.profile):
-            real = os.path.realpath(root)
+        added: list[Path] = []
+        for real, root in wanted.items():
             if real in self.watches:
                 continue
             try:
@@ -120,8 +148,83 @@ class _RootWatcher:
             except OSError:
                 continue  # vanished between listing and scheduling: next rescan
             self.watches[real] = watch
-            added = True
+            added.append(root)
         return added
+
+
+def add_new_targets(profile: SyncProfile, new_roots: list[Path]) -> None:
+    """Target harness folders that appeared while this watch was running.
+
+    An ``install --all`` profile's ``targets`` are the harnesses that existed
+    when it was written, while its ``sources`` are resolved live. A harness
+    installed afterwards therefore became a source at once and never a target:
+    it fed the sync and nothing was ever written into it. Only folders that
+    appeared during this run are added, so a target ``uninstall`` dropped from
+    the config before watch started stays dropped.
+    """
+    if not new_roots or not sources_include_targets(profile):
+        return
+    appearing = {os.path.realpath(root) for root in new_roots}
+    targeted = {os.path.realpath(target.path) for target in profile.targets}
+    for location in profile_sources(profile):
+        real = os.path.realpath(location.path)
+        # profile_sources already resolves one location per real directory.
+        if real not in appearing or real in targeted:
+            continue
+        profile.targets.append(location)
+
+
+def skill_dir_containing(path: Path, root: Path) -> Path | None:
+    """The skill directory holding ``path`` under ``root``, if there is one."""
+    try:
+        path = Path(path).resolve()
+        root = Path(root).resolve()
+        path.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    for candidate in (path, *path.parents):
+        if (candidate / "SKILL.md").is_file() or (candidate / "skill.md").is_file():
+            return candidate
+        if candidate == root:
+            break
+    return None
+
+
+def _fingerprint(path: str) -> tuple[int, int] | None:
+    """Identity of a file's current contents (mtime and size), if it exists."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _config_reload(
+    path: Path | None, profile_name: str | None
+) -> Callable[[], SyncProfile | None]:
+    """A reload function that re-reads a config file once it changes.
+
+    Editors write a config in more than one step, so a file caught mid-save is
+    not an error: the last good profile stays in use and the next change is
+    tried again. Comparing fingerprints is what keeps a rescan from re-parsing
+    the same YAML every couple of seconds.
+    """
+    seen = _fingerprint(str(path)) if path is not None else None
+
+    def reload() -> SyncProfile | None:
+        nonlocal seen
+        if path is None:
+            return None
+        fingerprint = _fingerprint(str(path))
+        if fingerprint is None or fingerprint == seen:
+            return None
+        seen = fingerprint
+        try:
+            return load_config(path).get_profile(profile_name)
+        except (OSError, ValueError, KeyError, yaml.YAMLError):
+            return None  # half-written or edited mid-way: try the next change
+
+    return reload
 
 
 class SkillWatchHandler:
@@ -134,25 +237,171 @@ class SkillWatchHandler:
         debounce_seconds: float = 1.0,
         on_sync=None,
         on_error=None,
+        on_prune=None,
+        merge: bool = False,
     ) -> None:
         self.profile = profile
         self.debounce_seconds = debounce_seconds
+        #: Combine copies edited in more than one harness instead of picking one.
+        self.merge = merge
         self.on_sync = on_sync
         self.on_error = on_error
+        self.on_prune = on_prune
         self.last_error: Exception | None = None
         self._last_run = 0.0
         self._pending = False
         #: Held while a sync runs, so the watchdog thread and the main loop
         #: cannot start two of them at once.
         self._sync_lock = threading.Lock()
+        self._pending_paths: list[Path] = []
+        #: Fingerprints of the files this sync wrote, so the events caused by
+        #: those writes do not start another sync.
+        self._own_writes: dict[str, tuple[int, int]] = {}
 
-    def trigger(self, reason: str = "change", *, force: bool = False) -> None:
+    def _changed_skill(self, path: Path) -> tuple[SkillLocation, Path] | None:
+        """Where a changed file came from, so its own harness leads the sync.
+
+        An ``install --all`` profile targets every harness, and sync otherwise
+        imports each skill name from the first harness that has it. Fanning out
+        the copy the user just edited keeps the edit instead of overwriting it
+        with another harness's older copy.
+        """
+        for location in profile_sources(self.profile):
+            skill_dir = skill_dir_containing(path, location.path)
+            if skill_dir is not None:
+                return location, skill_dir
+        return None
+
+    def prune(self) -> list[RemovalItem]:
+        """Delete generated copies whose source was deleted or renamed.
+
+        ``sync`` refreshes copies but never deletes, so a skill removed in one
+        harness would otherwise live on in every other one. This is the same
+        guarded plan ``sync --prune`` runs: a copy is a candidate only when its
+        marker records a source that is provably gone, so a hand-written skill
+        is never touched.
+        """
+        removed = apply_removals(
+            plan_removals(self.profile.targets, stale_only=True).items
+        )
+        if removed:
+            self._report(self.on_prune, removed)
+        return removed
+
+    def _merged_skill(
+        self, skill_dir: Path, *, implicit: bool = False
+    ) -> list[ConversionResult]:
+        """Sync one changed skill with every harness's edited copies merged in.
+
+        `sync_skill_from` fans the copy that just changed out to the others,
+        which stops an edit from being overwritten by an older copy — but it
+        never combines two. With merge on, the changed skill goes through the
+        same three-way merge `sync --merge` runs, scoped to that one skill, so a
+        single edit still simply wins and two edits come together. The same
+        applies to a copy a merge wrote, which `_sync` routes here on its own:
+        resolving a conflict must not write over another harness's edits. That
+        route is ``implicit`` — nobody asked for it — so the sync reports the
+        copies it combined instead of passing for a plain fan-out.
+        """
+        try:
+            return sync_profile(
+                self.profile,
+                skill_name=skill_dir.name,
+                merge=True,
+                implicit_merge=implicit,
+            )
+        except FileNotFoundError:
+            return []  # deleted between the event and the sync: prune owns that
+
+    def _sync(self, paths: list[Path]) -> list[ConversionResult]:
+        """Prune what a removal orphaned, then sync as usual.
+
+        The sync after a prune is not optional: a skill deleted from one source
+        harness can still be held by another, and the copies the prune removed
+        have to be rebuilt from it. A profile left with nothing to import is the
+        expected end state of deleting the last skill, so it stays quiet.
+        """
+        present = [path for path in paths if path.exists()]
+        if len(present) != len(paths):
+            self.prune()
+        changed = [self._changed_skill(path) for path in present]
+        if not changed or any(item is None for item in changed):
+            try:
+                if self.merge:
+                    return sync_profile(self.profile, merge=True)
+                return sync_profile(self.profile)
+            except FileNotFoundError:
+                if not _sources_exist(self.profile):
+                    raise
+                # The sources are there, they just hold nothing after the
+                # removal: that is the end state of deleting the last skill.
+                return []
+
+        results: list[ConversionResult] = []
+        seen: set[str] = set()
+        for location, skill_dir in changed:
+            key = os.path.realpath(skill_dir)
+            if key in seen:
+                continue
+            seen.add(key)
+            if self.merge or merge_written(skill_dir):
+                results.extend(self._merged_skill(skill_dir, implicit=not self.merge))
+            else:
+                results.extend(sync_changed_skill(self.profile, location, skill_dir))
+        return results
+
+    def should_react(self, event) -> bool:
+        """Whether this event is a real edit rather than our own sync's write."""
+        if not is_relevant_event(event):
+            return False
+        return not self.is_own_write(str(getattr(event, "src_path", "")))
+
+    def is_own_write(self, path: str) -> bool:
+        """True when ``path`` still holds exactly what a sync wrote."""
+        if not self._own_writes:
+            return False
+        real = os.path.realpath(path)
+        expected = self._own_writes.get(real)
+        if expected is None:
+            return False
+        return _fingerprint(real) == expected
+
+    def _record_own_writes(self, results) -> None:
+        written: dict[str, tuple[int, int]] = {}
+        for result in results:
+            root = getattr(result, "output_dir", None)
+            if root is None or not Path(root).is_dir():
+                continue
+            for path in Path(root).rglob("*"):
+                if not path.is_file():
+                    continue
+                real = os.path.realpath(path)
+                fingerprint = _fingerprint(real)
+                if fingerprint is not None:
+                    written[real] = fingerprint
+        # Keep earlier entries: a debounced burst can span several syncs, and
+        # each write is remembered by its own mtime, so a later edit (which
+        # changes the mtime) is still seen as a change.
+        self._own_writes = {
+            path: fingerprint
+            for path, fingerprint in {**self._own_writes, **written}.items()
+            if _fingerprint(path) is not None
+        }
+
+    def trigger(
+        self,
+        reason: str = "change",
+        *,
+        force: bool = False,
+        changed_paths: Iterable[Path | str] = (),
+    ) -> None:
         """Sync once, unless one is already running or the debounce holds it.
 
         Called from the watchdog thread and from the main loop, so a sync that
         is already running is never started a second time: an event that
         arrives mid-sync is remembered and run once afterwards instead.
         """
+        self._pending_paths.extend(Path(path) for path in changed_paths)
         if not self._sync_lock.acquire(blocking=False):
             self._pending = True
             return
@@ -161,15 +410,17 @@ class SkillWatchHandler:
             if not force and now - self._last_run < self.debounce_seconds:
                 self._pending = True
                 return
+            paths, self._pending_paths = self._pending_paths, []
             self._last_run = now
             self._pending = False
             try:
-                results = sync_profile(self.profile)
+                results = self._sync(paths)
             except Exception as exc:  # noqa: BLE001 - keep the watcher alive
                 self.last_error = exc
                 self._report(self.on_error, exc)
                 return
             self.last_error = None
+            self._record_own_writes(results)
             self._report(self.on_sync, reason, results)
         finally:
             self._sync_lock.release()
@@ -192,14 +443,66 @@ class SkillWatchHandler:
             self.trigger("debounced")
 
 
+def _sources_exist(profile: SyncProfile) -> bool:
+    """Whether the profile still names a source directory that exists.
+
+    It separates "the last skill was deleted" from "nothing is configured":
+    both leave a sync with nothing to convert, but only the first is the
+    expected end state of a removal.
+    """
+    locations = (
+        profile_sources(profile)
+        if profile.auto_sources
+        else (profile.sources or ([profile.source] if profile.source else []))
+    )
+    return any(location.path.is_dir() for location in locations)
+
+
+def dispatch_event(handler: SkillWatchHandler, roots: _RootWatcher, event) -> None:
+    """Route one watchdog event: forget dead roots, prune and sync a removal.
+
+    A skill folder is a directory, so deleting or renaming one arrives as a
+    directory event; those used to be dropped after the root bookkeeping, which
+    left the copies it generated in the other harnesses behind.
+    """
+    event_type = getattr(event, "event_type", "")
+    src = str(getattr(event, "src_path", ""))
+    moved_to = str(getattr(event, "dest_path", "") or "")
+    if getattr(event, "is_directory", False):
+        if event_type in REMOVAL_EVENT_TYPES:
+            # Deleting or moving a watched root takes its kernel watch with it,
+            # and nothing from there is reported again. Forget it now, so the
+            # next rescan re-arms it if the directory comes back.
+            roots.forget(src)
+            handler.trigger(
+                Path(src).name,
+                changed_paths=[src, moved_to] if moved_to else [src],
+            )
+        return
+    if handler.should_react(event):
+        handler.trigger(
+            Path(src).name,
+            changed_paths=[src, moved_to] if moved_to else [src],
+        )
+
+
 def watch_profile(
     profile: SyncProfile,
     *,
     debounce_seconds: float = 1.0,
     on_sync=None,
     on_error=None,
+    on_prune=None,
+    reload: Callable[[], SyncProfile | None] | None = None,
+    merge: bool = False,
 ) -> None:
-    """Block and watch every source directory until interrupted."""
+    """Block and watch every source directory until interrupted.
+
+    ``reload`` is asked at each rescan; returning a profile replaces the one
+    being watched (targets, sources and validation follow the config file),
+    returning None means nothing changed. ``merge`` survives a reload: it is how
+    this run was started, not something the config describes.
+    """
     if not profile.targets:
         raise RuntimeError(f"Profile '{profile.name}' has no targets to sync to")
 
@@ -210,19 +513,13 @@ def watch_profile(
         debounce_seconds=debounce_seconds,
         on_sync=on_sync,
         on_error=on_error,
+        on_prune=on_prune,
+        merge=merge,
     )
 
     class Handler(FileSystemEventHandler):
         def on_any_event(self, event) -> None:
-            if getattr(event, "is_directory", False):
-                # Deleting or moving a watched root takes its kernel watch with
-                # it, and nothing from there is reported again. Forget it now,
-                # so the next rescan re-arms it if the directory comes back.
-                if getattr(event, "event_type", "") in {"deleted", "moved"}:
-                    roots.forget(str(event.src_path))
-                return
-            if is_relevant_event(event):
-                handler.trigger(Path(str(event.src_path)).name)
+            dispatch_event(handler, roots, event)
 
     events = Handler()
     observer = Observer()
@@ -251,9 +548,25 @@ def watch_profile(
             now = time.monotonic()
             if now - last_scan >= RESCAN_SECONDS:
                 last_scan = now
-                if roots.refresh():
+                new_roots = roots.refresh()
+                fresh = reload() if reload is not None else None
+                if fresh is not None:
+                    # The config is the profile now, so editing it needs no
+                    # restart: re-arm the roots it names and sync what changed.
+                    profile = fresh
+                    if not profile.watch:
+                        raise RuntimeError(f"Profile '{profile.name}' has watch: false")
+                    handler.profile = profile
+                    roots.profile = profile
+                    new_roots = roots.refresh()
+                if new_roots:
                     # Skills may already exist in a harness installed mid-watch;
-                    # there will be no filesystem event for them.
+                    # there will be no filesystem event for them. An --all
+                    # profile also has to write into it, not just read it.
+                    add_new_targets(profile, new_roots)
+                if fresh is not None:
+                    handler.trigger("config changed", force=True)
+                elif new_roots:
                     handler.trigger("new source harness", force=True)
     except KeyboardInterrupt:
         pass
@@ -272,6 +585,8 @@ def watch_from_config(
     debounce_seconds: float = 1.0,
     on_sync=None,
     on_error=None,
+    on_prune=None,
+    merge: bool = False,
 ) -> None:
     config = load_config(config_path)
     profile = config.get_profile(profile_name)
@@ -282,4 +597,7 @@ def watch_from_config(
         debounce_seconds=debounce_seconds,
         on_sync=on_sync,
         on_error=on_error,
+        on_prune=on_prune,
+        reload=_config_reload(config.config_path, profile_name),
+        merge=merge,
     )

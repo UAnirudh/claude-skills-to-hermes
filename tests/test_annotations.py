@@ -83,8 +83,10 @@ def test_a_finding_points_at_the_line_that_differs():
     )
 
     assert annotation_lines(document) == [
-        "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=7::"
-        "demo (hermes): source changed since this copy was converted"
+        (
+            "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=7::"
+            "demo (hermes): source changed since this copy was converted"
+        )
     ]
 
 
@@ -117,8 +119,10 @@ def test_a_finding_without_files_falls_back_to_the_copy_skill_md():
     document = report(finding("stale", "source directory was deleted or renamed"))
 
     assert annotation_lines(document) == [
-        "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=1::"
-        "demo (hermes): source directory was deleted or renamed"
+        (
+            "::error file=C%3A/t/.hermes/skills/demo/SKILL.md,line=1::"
+            "demo (hermes): source directory was deleted or renamed"
+        )
     ]
 
 
@@ -153,8 +157,10 @@ def test_newlines_percent_signs_and_path_separators_are_escaped():
     )
 
     assert lines == [
-        "::warning file=C%3A/a%2Cb%3Ac/SKILL.md,line=2::"
-        "demo (hermes): 50%25 done%0D%0Asecond line"
+        (
+            "::warning file=C%3A/a%2Cb%3Ac/SKILL.md,line=2::"
+            "demo (hermes): 50%25 done%0D%0Asecond line"
+        )
     ]
 
 
@@ -169,7 +175,12 @@ def test_annotate_reads_a_report_from_a_file(tmp_path):
             report(
                 finding(
                     files=[
-                        {"name": "SKILL.md", "status": "changed", "line": 9, "file": COPY}
+                        {
+                            "name": "SKILL.md",
+                            "status": "changed",
+                            "line": 9,
+                            "file": COPY,
+                        }
                     ]
                 )
             )
@@ -205,7 +216,7 @@ def test_annotate_refuses_something_that_is_not_a_report(tmp_path):
     result = CliRunner().invoke(main, ["annotate", "--report", str(path)])
 
     assert result.exit_code == 1
-    assert "not a doctor report" in result.output
+    assert "not a skill-bridge report" in result.output
 
 
 def test_annotate_runs_the_check_itself(tmp_path):
@@ -249,6 +260,81 @@ def test_a_real_doctor_report_points_at_the_edited_line(tmp_path):
         }
     ]
     assert annotation_lines(payload) == [
-        f"::warning file={escape_property(str(copy))},line={len(original)}::"
-        "demo (hermes): edited by hand since it was written"
+        (
+            f"::warning file={escape_property(str(copy))},line={len(original)}::"
+            "demo (hermes): edited by hand since it was written"
+        )
     ]
+
+
+def check_report(*findings: dict) -> dict:
+    """A `lint --json` or `validate --json` document, as the commands write it."""
+    return {
+        "report-version": 1,
+        "command": "validate",
+        "path": "C:/t/skills",
+        "checked": 1,
+        "failed": 0,
+        "counts": {"error": 0, "warning": 0, "lossy": 0},
+        "findings": list(findings),
+    }
+
+
+CHECK_COPY = "C:/t/skills/demo/SKILL.md"
+
+
+def check_finding(
+    level: str = "error",
+    rule: str = "description",
+    message: str = "description must be a single line",
+    *,
+    line: int = 3,
+    file: str = CHECK_COPY,
+) -> dict:
+    return {
+        "level": level,
+        "rule": rule,
+        "skill": "demo",
+        "target": None,
+        "path": file.rsplit("/", 1)[0],
+        "file": file,
+        "line": line,
+        "message": message,
+    }
+
+
+def test_a_check_finding_is_annotated_at_its_own_line():
+    lines = annotation_lines(check_report(check_finding(line=3)))
+
+    assert lines == [
+        (
+            "::error file=C%3A/t/skills/demo/SKILL.md,line=3::"
+            "description must be a single line"
+        )
+    ]
+
+
+def test_a_lossy_check_finding_is_a_warning_a_command_cannot_fix():
+    lines = annotation_lines(
+        check_report(
+            check_finding("lossy", "allowed-tools", "codex cannot express this")
+        )
+    )
+
+    assert len(lines) == 1
+    assert lines[0].startswith("::warning file=C%3A/t/skills/demo/SKILL.md,line=3::")
+    # The document's own message is the whole line: no rule is prepended to it.
+    assert lines[0].endswith("::codex cannot express this")
+
+
+def test_annotate_reads_a_check_document_from_a_file(tmp_path):
+    path = tmp_path / "validate.json"
+    path.write_text(json.dumps(check_report(check_finding(line=6))), encoding="utf-8")
+
+    result = CliRunner().invoke(main, ["annotate", "--report", str(path)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == (
+        "::error file=C%3A/t/skills/demo/SKILL.md,line=6::"
+        "description must be a single line"
+    )

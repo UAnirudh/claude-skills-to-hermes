@@ -13,8 +13,10 @@ offline laptop can still sync what it last saw. That fallback is reported, and
 checkout the run could not update.
 
 Nothing here guesses at credentials. Git is run with its terminal prompt
-disabled, so a private repository either works through the user's own ssh key
-or credential helper, or fails with a message saying so instead of hanging. A
+disabled, with credential helpers told not to ask and with ssh in BatchMode,
+so a private repository either works through the user's own ssh key or a
+credential its helper already holds, or fails with a message saying so instead
+of opening a window or asking for a passphrase nobody is there to type. A
 token written into the URL is lifted out of it when the source is parsed and
 handed to git as a header scoped to that repository, so it appears neither in
 a message that names the source nor in the checkout's own config.
@@ -259,7 +261,7 @@ def checkout_dir(git: GitSource) -> Path:
     overwrite each other on every run — while `watch`, which never fetches,
     reads whichever of them happened to run last.
     """
-    material = f"{git.url}\0{git.ref or ''}".encode("utf-8")
+    material = f"{git.url}\0{git.ref or ''}".encode()
     digest = hashlib.sha256(material).hexdigest()[:10]
     name = _slug(git.url)
     if git.ref:
@@ -293,7 +295,54 @@ def _credentials(git: GitSource) -> tuple[str, str] | None:
     return git.username or "", git.password or ""
 
 
-def _auth_env(git: GitSource) -> dict[str, str]:
+def _config_env(entries: dict[str, str]) -> dict[str, str]:
+    """Git config ``entries`` carried in the environment for one command.
+
+    A config entry set through the environment goes no further than the command
+    it was set for, and unlike a value in argv `ps` does not show it. The
+    machine's own config stays underneath: these are layered over it, after
+    any entries the environment already carries.
+    """
+    try:
+        base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError:
+        base = 0
+    env: dict[str, str] = {}
+    for offset, (key, value) in enumerate(entries.items()):
+        env[f"GIT_CONFIG_KEY_{base + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{base + offset}"] = value
+    env["GIT_CONFIG_COUNT"] = str(base + len(entries))
+    return env
+
+
+def _ssh_env() -> dict[str, str]:
+    """Environment that stops ssh asking a person, so a sync cannot hang.
+
+    `GIT_TERMINAL_PROMPT` only stops git's own prompt, `credential.interactive`
+    only a helper's; ssh asks for a key's passphrase and for an unknown host
+    key on its own terminal. BatchMode makes both fail with a message instead,
+    which is the same answer the other two give. A command the user set keeps
+    its own ssh config and gets the option added, and a machine whose git runs
+    another ssh (`GIT_SSH`, plink on Windows) is left alone: BatchMode is an
+    OpenSSH option, and it is git's own default elsewhere.
+    """
+    if os.environ.get("GIT_SSH"):
+        return {}
+    command = os.environ.get("GIT_SSH_COMMAND")
+    if command is not None:
+        if "BatchMode" in command:
+            return {}
+        return {"GIT_SSH_COMMAND": f"{command} -o BatchMode=yes"}
+    program = shutil.which("ssh")
+    if program is None:
+        # git finds its own ssh beside itself when PATH has none, and naming
+        # a command it cannot run would replace a working remote with an
+        # error about a missing program.
+        return {}
+    return {"GIT_SSH_COMMAND": f'"{program}" -o BatchMode=yes'}
+
+
+def _auth_config(git: GitSource) -> dict[str, str]:
     """Git config entries carrying ``git``'s credentials for one command.
 
     `git clone` copies a token in the URL into the checkout's own config, and
@@ -305,22 +354,12 @@ def _auth_env(git: GitSource) -> dict[str, str]:
     credentials = _credentials(git)
     if credentials is None:
         return {}
-    secret = f"{credentials[0]}:{credentials[1]}".encode("utf-8")
+    secret = f"{credentials[0]}:{credentials[1]}".encode()
     header = "AUTHORIZATION: basic " + base64.b64encode(secret).decode("ascii")
     parts = urlsplit(git.url)
     if parts.netloc:
-        key = f"http.{parts.scheme}://{parts.netloc}/.extraheader"
-    else:
-        key = "http.extraheader"
-    try:
-        base = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
-    except ValueError:
-        base = 0
-    return {
-        f"GIT_CONFIG_KEY_{base}": key,
-        f"GIT_CONFIG_VALUE_{base}": header,
-        "GIT_CONFIG_COUNT": str(base + 1),
-    }
+        return {f"http.{parts.scheme}://{parts.netloc}/.extraheader": header}
+    return {"http.extraheader": header}
 
 
 def _run(
@@ -333,12 +372,21 @@ def _run(
             "Install git, or point the profile at a local directory instead"
         )
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    # GIT_TERMINAL_PROMPT stops git's own prompt, not a helper's: Git
+    # Credential Manager, shipped with git on Windows and macOS, answers a 401
+    # with a window of its own, and a sync would wait on a window nobody is
+    # there to click. A helper may still answer with credentials it already
+    # holds; this only says it must not ask a person.
+    config = {"credential.interactive": "false"}
     if auth is not None:
-        env.update(_auth_env(auth))
+        config.update(_auth_config(auth))
+    env.update(_config_env(config))
+    env.update(_ssh_env())
     try:
         proc = subprocess.run(
             ["git", *args],
             cwd=str(cwd) if cwd else None,
+            check=False,
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT,
@@ -440,8 +488,7 @@ def _inside(git: GitSource, dest: Path) -> Path:
     path = dest / git.subdir
     if not path.is_dir():
         raise RemoteError(
-            f"{git.label} has no directory '{git.subdir}' "
-            f"in the checkout at {dest}"
+            f"{git.label} has no directory '{git.subdir}' in the checkout at {dest}"
         )
     return path
 

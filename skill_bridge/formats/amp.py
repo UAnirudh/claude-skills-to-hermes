@@ -17,7 +17,9 @@ class AmpExporter(PortableSkillExporter):
     format_id = AgentFormat.AMP
     display_name = "Amp (portable .agents)"
     default_output_subdir = ".agents/skills"
-    description = "Amp, Zed, Kilo Code, and Warp skills via the shared .agents/skills folder"
+    description = (
+        "Amp, Zed, Kilo Code, and Warp skills via the shared .agents/skills folder"
+    )
 
 
 register_exporter(AmpExporter())

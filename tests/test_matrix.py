@@ -10,7 +10,12 @@ from skill_bridge.parser import load_skill, parse_frontmatter
 from skill_bridge.provenance import is_bridge_generated, read_marker
 from skill_bridge.validator import validate_skill
 
-EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "source-claude-code" / "code-review"
+EXAMPLE = (
+    Path(__file__).resolve().parent.parent
+    / "examples"
+    / "source-claude-code"
+    / "code-review"
+)
 HARNESSES = [fmt for fmt in AgentFormat if fmt is not AgentFormat.GENERIC]
 
 
@@ -58,7 +63,9 @@ def test_every_harness_pair(source_fmt, target_fmt, tmp_path):
 def test_round_trip_is_idempotent(fmt, tmp_path):
     """harness -> openagents -> harness reproduces the first output exactly."""
     first = convert_skill(EXAMPLE, fmt, tmp_path / "1")
-    via_standard = convert_skill(first.output_dir, AgentFormat.OPENAGENTS, tmp_path / "2")
+    via_standard = convert_skill(
+        first.output_dir, AgentFormat.OPENAGENTS, tmp_path / "2"
+    )
     again = convert_skill(via_standard.output_dir, fmt, tmp_path / "3")
 
     assert (again.output_dir / "SKILL.md").read_text(encoding="utf-8") == (
@@ -69,7 +76,10 @@ def test_round_trip_is_idempotent(fmt, tmp_path):
 
 @pytest.mark.parametrize(
     "a,b",
-    [(AgentFormat.CLAUDE_CODE, AgentFormat.HERMES), (AgentFormat.GEMINI, AgentFormat.COPILOT)],
+    [
+        (AgentFormat.CLAUDE_CODE, AgentFormat.HERMES),
+        (AgentFormat.GEMINI, AgentFormat.COPILOT),
+    ],
 )
 def test_ping_pong_does_not_duplicate_sections(a, b, tmp_path):
     one = convert_skill(EXAMPLE, a, tmp_path / "a")

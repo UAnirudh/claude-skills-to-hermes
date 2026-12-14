@@ -42,10 +42,14 @@ class ClaudeCodeExporter(FormatExporter):
         if not isinstance(meta, dict):
             meta = {}
         meta.setdefault("converted-by", "skill-bridge")
-        meta.setdefault("source-format", (bundle.source_format or AgentFormat.GENERIC).value)
+        meta.setdefault(
+            "source-format", (bundle.source_format or AgentFormat.GENERIC).value
+        )
         fm["metadata"] = meta
 
-        (dest / "SKILL.md").write_text(render_skill_md(fm, bundle.body), encoding="utf-8")
+        (dest / "SKILL.md").write_text(
+            render_skill_md(fm, bundle.body), encoding="utf-8"
+        )
         return ConversionResult(bundle.root, self.format_id, dest, name, warnings)
 
 

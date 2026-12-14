@@ -42,9 +42,7 @@ class PortableSkillExporter(FormatExporter):
         copy_skill_tree(bundle.root, dest)
         warnings = normalize_reference_dirs(bundle, dest)
 
-        frontmatter = build_standard_frontmatter(
-            bundle, name, target=self.format_id
-        )
+        frontmatter = build_standard_frontmatter(bundle, name, target=self.format_id)
         (dest / "SKILL.md").write_text(
             render_skill_md(frontmatter, bundle.body), encoding="utf-8"
         )

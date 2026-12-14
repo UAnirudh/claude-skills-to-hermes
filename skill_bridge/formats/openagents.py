@@ -30,16 +30,16 @@ def build_standard_frontmatter(
     Hermes' ``metadata.hermes`` category, …) instead of a blind copy of the
     source's keys.
     """
-    return adapt_frontmatter(
-        bundle, name, target=target or AgentFormat.OPENAGENTS
-    )
+    return adapt_frontmatter(bundle, name, target=target or AgentFormat.OPENAGENTS)
 
 
 class OpenAgentsExporter(FormatExporter):
     format_id = AgentFormat.OPENAGENTS
     display_name = "Agent Skills (agentskills.io)"
     default_output_subdir = "skills"
-    description = "Open standard format adopted by Claude Code, Codex, Hermes, and others"
+    description = (
+        "Open standard format adopted by Claude Code, Codex, Hermes, and others"
+    )
 
     def export(
         self,
@@ -58,7 +58,9 @@ class OpenAgentsExporter(FormatExporter):
         copy_skill_tree(bundle.root, dest)
         warnings = normalize_reference_dirs(bundle, dest)
         fm = build_standard_frontmatter(bundle, name, target=self.format_id)
-        (dest / "SKILL.md").write_text(render_skill_md(fm, bundle.body), encoding="utf-8")
+        (dest / "SKILL.md").write_text(
+            render_skill_md(fm, bundle.body), encoding="utf-8"
+        )
         return ConversionResult(bundle.root, self.format_id, dest, name, warnings)
 
 

@@ -44,7 +44,9 @@ class CodexExporter(FormatExporter):
         meta.setdefault("codex", {"source": "skill-bridge"})
         fm["metadata"] = meta
 
-        (dest / "SKILL.md").write_text(render_skill_md(fm, bundle.body), encoding="utf-8")
+        (dest / "SKILL.md").write_text(
+            render_skill_md(fm, bundle.body), encoding="utf-8"
+        )
 
         return ConversionResult(bundle.root, self.format_id, dest, name, warnings)
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 from click.testing import CliRunner
 
-from skill_bridge import agent_paths
+from skill_bridge import agent_paths, cli
 from skill_bridge.agent_paths import global_skill_root
 from skill_bridge.cli import main
 from skill_bridge.config import (
@@ -24,8 +24,8 @@ from skill_bridge.config import (
     save_config,
 )
 from skill_bridge.models import AgentFormat
-from skill_bridge.prune import plan_removals, source_disappeared
 from skill_bridge.provenance import write_marker
+from skill_bridge.prune import plan_removals, source_disappeared
 from skill_bridge.sync import collect_source_skills, run_prune, run_sync
 
 
@@ -87,9 +87,7 @@ def test_cli_sync_prune_removes_a_renamed_copy_and_imports_the_new_name(tmp_path
         encoding="utf-8",
     )
 
-    result = CliRunner().invoke(
-        main, ["sync", "--config", str(config), "--prune"]
-    )
+    result = CliRunner().invoke(main, ["sync", "--config", str(config), "--prune"])
 
     assert result.exit_code == 0, result.output
     assert "Pruned 1 skill(s)" in result.output
@@ -144,6 +142,25 @@ def test_prune_keeps_copies_whose_source_still_exists(tmp_path):
     assert (target / "demo" / "SKILL.md").is_file()
 
 
+def test_a_prune_line_keeps_brackets_in_a_copy_name(tmp_path, monkeypatch):
+    """A copied skill keeps the brackets its folder name has."""
+    # Wide enough that a long skill name is not folded mid-token.
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    (target / "demo").rename(target / "demo [old]")
+    shutil.rmtree(source / "demo")
+
+    result = CliRunner().invoke(
+        main, ["sync", "--config", str(config), "--prune", "--dry-run"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "demo [old] (hermes)" in result.output
+
+
 def test_prune_dry_run_reports_without_removing_or_syncing(tmp_path):
     source, target = tmp_path / "src", tmp_path / "tgt"
     write_skill(source, "demo")
@@ -157,18 +174,25 @@ def test_prune_dry_run_reports_without_removing_or_syncing(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "Would prune 1 skill(s)" in result.output
-    assert "Dry run: sync skipped" in result.output
+    assert "Dry run: nothing is written" in result.output
     assert (target / "demo" / "SKILL.md").is_file()
 
 
-def test_dry_run_without_prune_is_rejected(tmp_path):
+def test_dry_run_without_prune_does_not_plan_a_removal(tmp_path):
+    """--dry-run shows the sync only: deleting a copy still needs --prune."""
     source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "kept")
+    write_skill(source, "gone")
     config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    shutil.rmtree(source / "gone")
 
     result = CliRunner().invoke(main, ["sync", "--config", str(config), "--dry-run"])
 
-    assert result.exit_code == 2
-    assert "--prune" in result.output
+    assert result.exit_code == 0, result.output
+    assert "would kept -> hermes" in result.output
+    assert "Would prune" not in result.output
+    assert (target / "gone" / "SKILL.md").is_file()
 
 
 def test_a_reappearing_source_is_imported_again(tmp_path):
@@ -241,9 +265,7 @@ def test_uninstall_stale_only_keeps_copies_whose_source_exists(tmp_path):
 
 def test_uninstall_needs_an_explicit_target(tmp_path):
     bare = CliRunner().invoke(main, ["uninstall"])
-    both = CliRunner().invoke(
-        main, ["uninstall", "--harness", "hermes", "--all"]
-    )
+    both = CliRunner().invoke(main, ["uninstall", "--harness", "hermes", "--all"])
 
     assert bare.exit_code == 2
     assert "not both" in both.output
@@ -260,9 +282,9 @@ def test_a_generated_copy_without_a_source_path_is_only_removed_by_uninstall(tmp
     locations = [SkillLocation(format=AgentFormat.HERMES, path=target)]
 
     assert plan_removals(locations).items == []
-    assert [item.skill_name for item in plan_removals(locations, stale_only=False).items] == [
-        "ghost"
-    ]
+    assert [
+        item.skill_name for item in plan_removals(locations, stale_only=False).items
+    ] == ["ghost"]
 
 
 def test_a_stale_generated_copy_is_not_used_as_a_source(tmp_path):
@@ -293,9 +315,7 @@ def test_deleting_a_source_does_not_resurrect_it_into_another_harness(
     write_skill(claude, "native")
 
     config = tmp_path / "skill-bridge.yaml"
-    save_config(
-        auto_import_config([AgentFormat.HERMES, AgentFormat.CURSOR]), config
-    )
+    save_config(auto_import_config([AgentFormat.HERMES, AgentFormat.CURSOR]), config)
     run_sync(config_path=config)
     for fmt in (AgentFormat.HERMES, AgentFormat.CURSOR):
         assert (global_skill_root(fmt) / "native" / "SKILL.md").is_file()

@@ -20,7 +20,7 @@ Every major coding agent now uses the same core format: a folder with `SKILL.md`
 | Profile-based sync | `skill-bridge sync` |
 | Delete copies whose source was deleted or renamed | `skill-bridge sync --prune` |
 | Remove everything Skill Bridge added to a harness | `skill-bridge uninstall --harness hermes` |
-| Check for stale, out-of-sync and lossy skills | `skill-bridge doctor` |
+| Check for stale, out-of-sync, conflicted and lossy skills | `skill-bridge doctor` |
 | Live watch mode | `skill-bridge watch` |
 | Batch all skills | `skill-bridge batch ~/.claude/skills --all-agents` |
 
@@ -69,7 +69,7 @@ skill-bridge install --harness hermes   # convert every other harness's skills i
 3. writes a `skill-bridge.yaml` profile called `auto-import` so `skill-bridge sync` and `skill-bridge watch` keep them current (`watch` follows every source the profile resolves, including harnesses installed while it runs; a `--scope project` install writes a project-scoped profile that keeps refreshing the project copy),
 4. records a `.skill-bridge.json` provenance marker in each converted skill.
 
-With no `--harness`, `install` uses the only harness detected on the machine and, when several are installed, shows a numbered picker (`all` in the picker installs into every one). Detection follows `--scope`, so `install --scope project` offers the harnesses that live in this project. `--all` does the same without prompting and writes one `auto-import` profile whose `targets:` list covers each harness, so `sync` fans a change in any of them out to all the rest. Re-running `install --all` refreshes that profile instead of leaving it stale: newly detected harnesses are added, while targets already in it, any `sources:` you edited, and other profiles stay as they are. Harnesses that share one skill directory (Codex and Amp both use `~/.agents/skills`) are installed into once.
+With no `--harness`, `install` uses the only harness detected on the machine and, when several are installed, shows a numbered picker (`all` in the picker installs into every one). Detection follows `--scope`, so `install --scope project` offers the harnesses that live in this project. `--all` does the same without prompting and writes one `auto-import` profile whose `targets:` list covers each harness, so one `sync` refreshes them all (plain `sync` takes each skill from the first harness that has it, so a change made in another harness is not the one that wins unless you ask for it with `sync --newest`; `watch` follows every harness directory and fans an edit out from the harness you changed it in, ignoring the writes its own sync makes so one edit syncs once instead of re-triggering itself). Re-running `install --all` refreshes that profile instead of leaving it stale: newly detected harnesses are added, while targets already in it, any `sources:` you edited, and other profiles stay as they are. A harness installed while `watch` is running needs no re-run: the moment its folder appears it is added to that watch's targets, so it receives the other harnesses' skills as well as feeding its own (the addition lasts for that watch; re-run `install --all` to record it in the profile for later runs). Harnesses that share one skill directory (Codex and Amp both use `~/.agents/skills`) are installed into once.
 
 Re-running `install` also keeps the profile pointed at the copy you just wrote: a different `--scope` or `--harness` moves the `auto-import` targets instead of leaving `sync` to refresh a stale global copy, and `--scope both` installs the global and project copies in one run and keeps both fresh. A config file that has no readable `auto-import` profile is never rewritten silently: `install` names it and suggests `--force`.
 
@@ -93,7 +93,7 @@ Safety rules that make automatic import safe to re-run:
 * a copy whose source was deleted or renamed can be removed with `sync --prune` (or `uninstall`), and a skill your harness wrote itself is never deleted;
 * both the marker and the config say **where the source sits inside the tree**, not only on this machine, so a repository with generated copies can be cloned to another path or another operating system and still find its sources: doctor checks the copies instead of calling them stale, and `sync --prune` does not delete them;
 * when several harnesses store skills in the same folder (`.agents/skills` is shared by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Cline, Amp, Zed, Kilo Code, Warp), the destination folder is never treated as a source;
-* duplicate skill names across harnesses are imported once.
+* duplicate skill names across harnesses are imported once, from the first harness in source order (`sync --newest` takes the copy edited last, `sync --prefer <harness>` names the one to use instead, and `sync --merge` combines the copies when more than one was edited);
 
 ## Supported harnesses
 
@@ -170,15 +170,73 @@ Then:
 ```bash
 skill-bridge sync                    # sync all skills once
 skill-bridge sync --prune            # also delete copies whose source was deleted/renamed
-skill-bridge sync --prune --dry-run  # list those copies, change nothing
+skill-bridge sync --dry-run          # show the writes and prunes, change nothing
 skill-bridge watch                   # re-sync on file changes
 skill-bridge sync --skill my-skill   # sync one skill
+skill-bridge sync --newest           # two harnesses hold a skill: take the copy edited last
+skill-bridge sync --prefer hermes    # ...or take the copy in a harness you name
+skill-bridge sync --merge            # ...or keep both copies' edits in one
 ```
+
+Two harnesses can hold a skill of the same name. By default `sync` reads the
+first one in the profile's source order, so an edit made in the other harness
+is what gets overwritten. `--newest` reads the copy you edited, picking the one
+written to most recently among the copies that actually changed — the newest
+write anywhere in the copy counts, so editing a reference file is as good as
+editing `SKILL.md`. A copy Skill Bridge generated and nobody has touched since
+is not a candidate, so its fresh timestamp cannot beat your edit. Whether a copy
+was edited is judged by its contents, not its timestamps, so an editor that
+puts the old file time back cannot hide an edit from `--newest`.
+`--prefer <harness>` reads the copy in that harness. Either flag only changes
+which copy is read;
+everything is still written to the profile's targets. When a copy someone edited
+would lose to one nobody touched, `sync` says so, names the harness it read and
+the two flags that change that; when both copies were edited, it names them and
+says which copy it kept and that the other's edits were not combined, since only
+`--merge` can keep both. `watch` says the same when a change to one copy would
+overwrite another harness's edit. That warning is best-effort: it only looks at
+copies holding something newer than the marker Skill Bridge left (otherwise every
+`install --all` sync would fingerprint every shared skill), so an edit that also
+restored the old file times goes unmentioned — `--newest` still picks it up.
+
+`sync --merge` is for the case `--newest` cannot settle: both copies were
+edited. Each copy is compared with its recorded source converted again — the
+state both started from — and the two edits are combined, so work on different
+lines all survives. Where the copies disagree, the synced copy keeps both
+versions between `<<<<<<<` and `>>>>>>>` markers and `sync` names the files; a
+copy written for another harness format is converted into the format being
+merged first, so the two are compared like with like. The merge only reads the
+copies: the result is built in a temporary directory and written to the
+profile's targets like any other sync, so a copy that is not a target is never
+modified. A copy whose marker cannot name a source — a hand-written skill, or
+one from an older version — has no ancestor to merge against, and that skill
+falls back to `--newest`, saying which copy it kept and which edits were not
+combined. A copy that still holds those markers is not a source for anything
+else: `sync` and `watch` skip it and name the file to resolve, so one
+unresolved conflict cannot spread to the other harnesses, and `doctor` reports
+it until it is resolved. Once you resolve one by hand, the next plain `sync`
+merges that copy with the other harnesses' copies instead of writing over
+their edits, so a resolution propagates without costing anybody work. That
+merge is reported (`combined … without --merge`), because a run nobody asked
+to combine copies should not read like an ordinary fan-out. A project and a
+global copy of one harness share a format name, so those are named by scope
+(`claude-code (project)` + `claude-code (global)`) rather than reading as one
+copy.
+
+`sync --all-profiles` runs every profile in the config in turn — the
+`auto-import` one `install` wrote plus any of your own — each under the
+profile's own lock. A profile that fails is reported and the rest still run;
+exit code 1 says at least one did.
 
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those
 copies using the `.skill-bridge.json` marker to prove where each one came
-from; `--dry-run` lists them without writing.
+from. `sync --dry-run` reports the whole run instead of making it: each write
+it prints as `would`, with the notes and warnings it would print anyway (the
+merge it would combine, the copy a choice would keep, the copy it refuses to
+read), merges and each write being worked out in a throwaway directory, and
+prune's removals. Nothing is written to any harness directory; run the same
+command without `--dry-run` to write it.
 `skill-bridge uninstall --harness <id>` does the same for every copy Skill
 Bridge created in that harness (`--stale-only` limits it to copies whose
 source is gone, `--dry-run` previews either). A skill the harness authored
@@ -244,10 +302,15 @@ then fails the job instead of converting a checkout that may be stale.
 `skill-bridge fetch` checks the sources out and prints where each one landed,
 which is the copy a run reads (`--refresh` fetches current commits first).
 
-Git runs with terminal prompts disabled, so a private repository needs
-credentials git can use without asking: an ssh key, a credential helper, or a
-token in the URL (`https://<token>@github.com/...`). Without one the run fails
-with a message saying so instead of hanging on a password prompt. A token in
+Git runs with terminal prompts disabled, with credential helpers told not to
+ask and with ssh in `BatchMode`, so a private repository needs credentials
+git can use without asking: an ssh key that needs no passphrase, a credential
+helper that already holds the credential, or a token in the URL
+(`https://<token>@github.com/...`). Without one the run fails with a message
+saying so instead of opening a password prompt, a helper's window (the one Git
+Credential Manager, shipped with git on Windows and macOS, puts up for a
+rejected token) or a passphrase or host-key question on the terminal. A token
+in
 the URL is used only to authenticate: it is removed from the repository's
 name, so `sync`, `fetch`, `doctor` and error messages never print it, and it is
 passed to git for one command instead of being copied into the clone's config
@@ -278,8 +341,14 @@ caught by the marker's fingerprints, with a fresh conversion as the fallback
 for copies from older versions; `sync` refreshes them), and frontmatter the
 target harness cannot express (parked in
 `metadata.skill-bridge.extra`, so nothing can restore it in place).
-`doctor --strict` exits 1 for the first two — the drift a command can fix — so
-CI can gate on it; lossy fields are reported but never fail the gate.
+A copy a merge left holding `<<<<<<<` markers is reported as `conflicted`, with
+the file and line to resolve: those markers were written by skill-bridge and
+fingerprinted with the copy, so the drift checks alone would never mention them.
+Resolve them in the copy and `skill-bridge accept` records the result; `--fix`
+leaves a conflicted copy alone rather than refreshing over the decision.
+`doctor --strict` exits 1 for the first two — the drift a command can fix — and
+for a conflicted copy, which needs a person; lossy fields are reported but never
+fail the gate.
 `doctor --fix` applies those two fixes for you (the same guarded paths as
 `sync --prune` and `sync`), re-checks the profile, and reports what is left.
 A copy edited after it was written is never refreshed — the marker's
@@ -335,11 +404,14 @@ covers it, and the others say which profile already checked it. `--strict` and
 null, a `profiles` list of per-profile counts, and every finding tagged with
 the profile it belongs to.
 `skill-bridge annotate` turns that report into GitHub annotations: it runs the
-same check itself, or reads a document from `--report FILE` (`-` for stdin),
-and prints one `::error` (drift a command can fix) or `::warning` (edited or
-lossy, which `--fix` must not touch) per file, at the line that differs. It is
-part of the package, so a project that installs from pip needs no script of
-ours:
+same check itself, or reads a document from `--report FILE` (`-` for stdin) —
+a `doctor --json` one, or a `lint`/`validate --json` one — and prints one
+`::error` (drift a command can fix) or `::warning` (edited or lossy, which
+`--fix` must not touch) per file, at the line that differs. A check document's
+own `level` and `message` are used as they are, since they are already about
+one rule in one copy: `lossy` is a warning, exactly as `doctor` reports a field
+a harness cannot express. It is part of the package, so a project that installs
+from pip needs no script of ours:
 
 ```yaml
       - name: Annotate drifted skills
@@ -404,7 +476,11 @@ demo (hermes)  .hermes/skills/demo
 ## Watching
 
 `skill-bridge watch` re-syncs whenever a source changes, and it is built to
-keep running. An event that arrives while a sync is still going is coalesced
+keep running. A skill you delete or rename in one harness is removed from the
+others too: `watch` runs the same guarded prune as `sync --prune`, so only a
+copy skill-bridge generated whose recorded source is provably gone is deleted,
+and a hand-written skill is never touched (copies orphaned while nothing was
+watching still need `sync --prune`). An event that arrives while a sync is still going is coalesced
 into one follow-up pass rather than starting a second sync in another thread; a
 callback that raises — printing to a closed pipe, say — ends that one report
 instead of the watch; and a source folder that is deleted and recreated
@@ -413,7 +489,16 @@ again as soon as it reappears, with a sync for whatever arrived while it was
 gone. If the operating system refuses or loses the watch (inotify limits), it
 says so and exits 1 instead of sleeping while nothing is watched. Ctrl+C stops
 it, and the observer thread is always released, even when a sync or a callback
-failed.
+failed. Editing `skill-bridge.yaml` while it runs is picked up within a couple
+of seconds: targets and sources added, changed or removed apply and a sync runs,
+while a file caught mid-save is ignored until it parses again.
+
+`watch --merge` runs every change through the same three-way merge as
+`sync --merge`: the skill that changed is combined with the other harnesses'
+edited copies instead of the changed copy simply overwriting them, and a lone
+edit still just wins. Merged files are written with the usual provenance marker,
+so a later change to the skill's source is a decision to make rather than a
+silent overwrite.
 
 ## Reverse conversion
 
@@ -443,21 +528,47 @@ skill-bridge adopt --to <fmt> [--from <fmt>] [--scope ...] [--dry-run] [--force]
 skill-bridge detect [--scope global|project|both]   # every harness + whether it is installed here
 skill-bridge list-formats
 skill-bridge inspect <skill-dir>
-skill-bridge validate <skill-dir> [--harness <fmt> [--fail-on-lossy]]
-skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
-skill-bridge convert <path> --to <format> [--to ...] [-o output]
-skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
-skill-bridge sync [--profile NAME] [--skill NAME] [--prune [--dry-run]] [--refresh-failure warn|fail] [--lock-timeout S]
+skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--schema]]
+skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
+skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
+skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--dry-run] [--force]
+skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--refresh-failure warn|fail] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--refresh-failure warn|fail]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
-skill-bridge watch [--profile NAME] [--debounce 1.0]
-skill-bridge batch <root> --all-agents | --to <format>
+skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge]
+skill-bridge batch <root> --all-agents | --to <format> [--dry-run] [--force]
 skill-bridge paths <format> [--scope global|project|both]
 ```
+
+`convert --dry-run` lists the files each conversion would write, and the
+folder it would write them in, without creating either: the export runs in a
+temporary directory, so the list and the warnings are the ones a real run
+produces. When a copy is already where a conversion would land, it says so,
+and warns when that copy is hand-written or was edited by hand since it was
+converted, which a run needs `--force` to replace. `reverse --dry-run` and
+`batch --dry-run` report the same list for their own destinations, so the copy
+a real run would refuse is named before anything is written.
+
+A run replaces a copy already there only when Skill Bridge wrote it itself and
+nobody edited it since — a refresh. A hand-written skill, or a copy whose
+edits are somebody's work, stops `convert`, `reverse` and `batch` with exit
+code 1 and is left exactly as it is; `--force` is the deliberate way to
+replace that copy, and the run says which one it replaced once it is done.
+`convert`, `reverse` and `batch` check every destination before writing any
+of them, so when one skill would be replaced none is converted and the tree
+is left as it was.
+
+Two skills whose names convert to the same folder are refused the same way:
+`convert`, `reverse` and `batch` name both sources and write neither, in a
+`--dry-run` too, which never lists copies a real run would not write. `sync`
+refuses them too, and `adopt` refuses them within one harness tree; a name
+mirrored across harnesses is still imported once, which is what `adopt` is
+for. `--force` does not change any of it, because the copy replaced would be
+one the same run wrote a moment earlier.
 
 ## What gets converted
 
@@ -491,12 +602,14 @@ claude.ai uploads reject unknown frontmatter keys rather than ignoring them.
 
 Invocation intent is carried in `metadata.skill-bridge.manual-invocation` too,
 so `Devin (triggers: [model]) → Codex → Claude Code` still comes back as
-`user-invocable: false` instead of quietly becoming user-invocable again. Run
-`skill-bridge validate <skill-dir> --harness <fmt>` to see which fields that
+`user-invocable: false` instead of quietly becoming user-invocable again. Run `skill-bridge validate <path> --harness <fmt>` to see which fields that
 harness cannot express natively, and add `--fail-on-lossy` to make it a CI
-error.
+error. A path that holds several skills — an installed harness directory, or the
+`converted-skills` folder `convert` wrote — is validated skill by skill, naming
+each one, and the run fails when any of them is invalid, so a whole import is
+one command in CI.
 
-`skill-bridge lint <skill-dir>` checks the other direction: not whether a skill
+`skill-bridge lint <path>` checks the other direction: not whether a skill
 is valid Agent Skills, but whether the copy is what one harness reads. The
 format comes from the copy's provenance marker (`--harness` overrides it), and
 the report names a field only another harness understands, `allowed-tools` in
@@ -504,8 +617,20 @@ the wrong shape (a YAML list for Devin, a space-separated string elsewhere), a
 `reference/` folder that should be `references/`, a carrier entry duplicating a
 field the harness reads at the top level, or Hermes output without its
 `## When to Use` section and `metadata.hermes` block. `--matrix` converts the
-skill into all 17 formats and lints each result, which is how the exporters are
-checked against the formats they write.
+skill into all 17 formats and lints each result, which is how the exporters are checked against the formats they write.
+A path that holds several copies is linted copy by copy, each against its own
+marker and named on every line, so a whole converted folder is one command;
+`--matrix` still takes one skill directory.
+
+Both commands take `--json`: the same findings as a document whose every entry
+names the copy, the file and the line of the field it is about, so a CI job can
+annotate the diff where the problem is (`counts` totals them by level).
+`--schema` prints the JSON Schema of that document and needs no skill to read;
+the document starts with `report-version`, and the schema is what that number
+refers to. `failed` is the run's verdict, which the exit code repeats: a copy
+that is invalid, plus one that is only lossy when `--fail-on-lossy` makes that
+a failure, so a job reading the document and one reading the exit code agree.
+Within a version the shape only grows optional fields.
 
 Source detection is just as broad: skills are attributed to a harness by any of
 its install layouts, including the user-level ones (`~/.config/devin/skills`,

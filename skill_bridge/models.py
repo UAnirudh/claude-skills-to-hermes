@@ -90,7 +90,14 @@ class SkillBundle:
     source_format: AgentFormat | None = None
 
     def supporting_dirs(self) -> list[str]:
-        known = {"scripts", "references", "reference", "assets", "templates", "examples"}
+        known = {
+            "scripts",
+            "references",
+            "reference",
+            "assets",
+            "templates",
+            "examples",
+        }
         found: list[str] = []
         if not self.root.is_dir():
             return found
@@ -111,10 +118,16 @@ class SkillBundle:
 
 @dataclass
 class ConversionResult:
-    """Output of a single skill conversion."""
+    """Output of a single skill conversion, or of a sync that refused one."""
 
     source: Path
     target_format: AgentFormat
     output_dir: Path
     skill_name: str
     warnings: list[str] = field(default_factory=list)
+    #: True when nothing was written: sync refused the copy, so ``output_dir``
+    #: is where a conversion would have gone, not somewhere that exists.
+    skipped: bool = False
+    #: What a run replaced at ``output_dir``: "a hand-written skill", or
+    #: "a copy edited by hand". None when nothing was replaced.
+    replaced: str | None = None

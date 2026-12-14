@@ -21,9 +21,7 @@ class GooseExporter(PortableSkillExporter):
     display_name = "Goose"
     default_output_subdir = ".goose/skills"
     global_skill_subdir = ".config/goose/skills"
-    description = (
-        "Block Goose skills; also discovers .agents/skills and .claude/skills"
-    )
+    description = "Block Goose skills; also discovers .agents/skills and .claude/skills"
 
 
 register_exporter(GooseExporter())
