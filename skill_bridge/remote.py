@@ -7,10 +7,13 @@ a profile names the repository, skill-bridge keeps a checkout in the cache, and
 The checkout is a cache, not a second source of truth. `sync` fetches the
 configured ref before it reads, so a `git push` reaches the harnesses; `watch`
 keeps reading the checkout it already has instead of fetching on every file
-event; and a fetch that fails falls back to the last checkout, because an
-offline laptop can still sync what it last saw. That fallback is reported, and
+event; and a refresh drops the remote branches the repository deleted, so a
+ref that is gone is an error instead of content read from a stale one. A fetch
+that fails falls back to the last checkout, because an offline laptop can
+still sync what it last saw. That fallback is reported, and
 ``on_refresh_failure: fail`` turns it into an error so CI cannot convert a
-checkout the run could not update.
+checkout the run could not update. A deleted ref is not that fallback: the
+remote answered, so the run stops whatever the policy says.
 
 Nothing here guesses at credentials. Git is run with its terminal prompt
 disabled, with credential helpers told not to ask and with ssh in BatchMode,
@@ -46,6 +49,15 @@ GIT_TIMEOUT = 300
 
 class RemoteError(RuntimeError):
     """A git source could not be read: missing repository, ref or git itself."""
+
+
+class RefNotFound(RemoteError):
+    """The repository answered, and it has no such branch, tag or commit.
+
+    Kept apart from other failures because the last checkout is no fallback
+    here: a fetch that succeeded and no longer finds the ref means the
+    repository deleted it, so the copy on disk holds content that is gone.
+    """
 
 
 #: What a failed refresh does: keep the last checkout and report it (``warn``),
@@ -445,10 +457,10 @@ def _select(repo: Path, ref: str) -> None:
         if _has_commit(repo, candidate):
             _run(["checkout", "--quiet", "--force", candidate], cwd=repo)
             return
-    raise RemoteError(
+    raise RefNotFound(
         f"'{ref}' is not a branch, tag or commit in {repo.parent.name}; "
-        "check the ref in the profile, or fetch the repository by hand to see "
-        "which refs it has"
+        "the repository may have deleted it, or the profile may name it "
+        "wrong. Run `skill-bridge fetch --refresh` after fixing the ref"
     )
 
 
@@ -473,9 +485,44 @@ def _clone(git: GitSource, dest: Path) -> None:
             _rmtree(staging)
 
 
+def _drop_stale_branches(dest: Path) -> None:
+    """Delete the local branches whose remote branch the prune just removed.
+
+    `fetch --prune` drops `origin/<branch>`, but a branch the clone made
+    locally — the default branch, or the ref it checked out — stays and keeps
+    resolving. A profile on that ref would then go on reading content the
+    repository deleted, so a branch whose upstream is gone goes too.
+    """
+    listing = _run(
+        ["for-each-ref", "--format=%(refname:short) %(upstream)", "refs/heads"],
+        cwd=dest,
+    )
+    for line in listing.splitlines():
+        name, _, upstream = line.partition(" ")
+        if not upstream.strip() or _has_commit(dest, upstream.strip()):
+            continue
+        try:
+            _run(["branch", "-q", "-D", name], cwd=dest)
+        except RemoteError:
+            # A branch that is checked out stays; the refresh selects the
+            # configured ref afterwards anyway.
+            continue
+
+
 def _refresh(git: GitSource, dest: Path) -> None:
-    """Move the checkout to what the remote has now."""
-    _run(["fetch", "--quiet", "--tags", "--force", "origin"], cwd=dest, auth=git)
+    """Move the checkout to what the remote has now.
+
+    `--prune` drops the remote-tracking branches the repository deleted. Left
+    behind, `origin/<ref>` keeps resolving for a branch that is gone, so a
+    profile on that ref goes on converting content the repository no longer
+    has instead of reporting the ref as unknown.
+    """
+    _run(
+        ["fetch", "--quiet", "--prune", "--tags", "--force", "origin"],
+        cwd=dest,
+        auth=git,
+    )
+    _drop_stale_branches(dest)
     if git.ref:
         _select(dest, git.ref)
     else:
@@ -539,6 +586,12 @@ def checkout(
     elif refresh:
         try:
             _refresh(git, dest)
+        except RefNotFound:
+            # Not a refresh failure: the fetch worked and the repository no
+            # longer has the ref. The checkout still holds the content that
+            # was deleted, so it is not read as a fallback whatever the
+            # policy says.
+            raise
         except RemoteError as exc:
             failure = RefreshFailure(git, exc, dest)
             if failures is not None:

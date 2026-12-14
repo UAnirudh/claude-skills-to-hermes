@@ -91,6 +91,19 @@ def commit_change(repo: Path, body: str) -> None:
     git(repo, "commit", "-q", "-m", "rewrite the skill")
 
 
+def has_ref(repo: Path, ref: str) -> bool:
+    """Whether ``ref`` still resolves in a checkout, packed or loose."""
+    return (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            cwd=repo,
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
 def read_skill(path: Path) -> str:
     return (path / "code-review" / "SKILL.md").read_text(encoding="utf-8")
 
@@ -216,6 +229,54 @@ def test_a_branch_ref_follows_that_branch(tmp_path):
     path = checkout(git_source(repo, ref="next", subdir="skills"))
 
     assert "Written on next." in read_skill(path)
+
+
+def test_a_refresh_drops_a_branch_the_repository_deleted(tmp_path):
+    """A deleted branch must not keep feeding sync from a stale origin ref.
+
+    A plain `git fetch` leaves `origin/next` in place after the branch is gone,
+    so the ref kept resolving and sync went on converting content the
+    repository no longer has. The refresh prunes those refs, so the profile
+    reports the ref as unknown instead.
+    """
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "-b", "next")
+    commit_change(repo, "Written on next.")
+    git(repo, "checkout", "-q", "main")
+    source = git_source(repo, ref="next", subdir="skills")
+    path = checkout(source)
+    assert "Written on next." in read_skill(path)
+
+    git(repo, "branch", "-D", "next")
+    # The old behaviour: the checkout still holds the deleted branch.
+    assert has_ref(path.parent, "origin/next")
+
+    with pytest.raises(RemoteError, match="not a branch, tag or commit"):
+        checkout(source, refresh=True)
+    assert not has_ref(path.parent, "origin/next")
+
+
+def test_a_refresh_drops_a_deleted_branch_the_clone_had_checked_out(tmp_path):
+    """Pruning the remote ref is not enough: the clone kept a local branch.
+
+    A clone makes a local branch out of the ref it checks out, and that branch
+    outlives the remote branch. When the repository deleted it, the profile
+    went on reading its last commit instead of reporting the ref as unknown.
+    """
+    repo = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "-b", "next")
+    commit_change(repo, "Written on next.")
+    source = git_source(repo, ref="next", subdir="skills")
+    path = checkout(source)
+    assert "Written on next." in read_skill(path)
+
+    git(repo, "checkout", "-q", "main")
+    git(repo, "branch", "-D", "next")
+    assert has_ref(path.parent, "next")
+
+    with pytest.raises(RemoteError, match="not a branch, tag or commit"):
+        checkout(source, refresh=True)
+    assert not has_ref(path.parent, "next")
 
 
 def test_a_commit_ref_can_be_read(tmp_path):

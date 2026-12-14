@@ -306,6 +306,12 @@ instead of a clone. `skill-bridge fetch` checks the sources out and prints
 where each one landed, which is the copy a run reads (`--refresh` fetches
 current commits first).
 
+A refresh also drops the remote branches the repository deleted, and the local
+branch a clone made from one. A profile on a branch that is gone fails with the
+ref named instead of converting the last content that branch had, and that
+failure is not the `on_refresh_failure` fallback: the remote answered, so the
+run stops whatever policy the profile sets.
+
 Git runs with terminal prompts disabled, with credential helpers told not to
 ask and with ssh in `BatchMode`, so a private repository needs credentials
 git can use without asking: an ssh key that needs no passphrase, a credential
