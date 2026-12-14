@@ -310,6 +310,10 @@ def update_auto_import_config(
         if not profile.sources and old.sources:
             profile.sources = list(old.sources)
             profile.auto_sources = False
+        # What a failed refresh does is a choice about this profile, not a
+        # default `install` has an opinion on: re-running it must not turn a
+        # CI profile that said `fail` back into one that only warns.
+        profile.on_refresh_failure = old.on_refresh_failure
     for name, other in existing.profiles.items():
         if name != "auto-import":
             cfg.profiles[name] = other

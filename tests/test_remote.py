@@ -31,6 +31,7 @@ from skill_bridge.config import (
     _dedupe_locations,
     load_config,
     save_config,
+    update_auto_import_config,
 )
 from skill_bridge.diff import diff_profile
 from skill_bridge.doctor import STALE, UNFETCHED, diagnose
@@ -1234,6 +1235,26 @@ def test_the_default_refresh_policy_is_not_written_out(tmp_path):
 
     again = save_config(loaded, tmp_path / "again.yaml")
     assert "on_refresh_failure" not in again.read_text(encoding="utf-8")
+
+
+def test_re_running_install_keeps_the_refresh_policy(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": "https://example.com/s.git"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        name="auto-import",
+        on_refresh_failure="fail",
+    )
+
+    updated = update_auto_import_config(
+        load_config(path), AgentFormat.HERMES, project=tmp_path
+    )
+
+    # `install` rewrites this profile; strictness is the user's choice, not a
+    # default for it to reset.
+    assert updated.profiles["auto-import"].on_refresh_failure == "fail"
+    again = save_config(updated, tmp_path / "again.yaml")
+    assert "on_refresh_failure: fail" in again.read_text(encoding="utf-8")
 
 
 def test_an_unknown_refresh_policy_in_a_profile_is_rejected(tmp_path):
