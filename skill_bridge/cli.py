@@ -60,7 +60,7 @@ from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
 from skill_bridge.prune import RemovalPlan, RemovalItem, apply_removals, plan_removals
-from skill_bridge.remote import RemoteError, checkout
+from skill_bridge.remote import RefreshFailure, RemoteError, checkout
 from skill_bridge.sync import reverse_convert, run_prune, run_sync
 from skill_bridge.validator import validate_skill
 from skill_bridge.watch import watch_from_config, watch_roots
@@ -1490,6 +1490,15 @@ def reverse_cmd(
     help="With --prune: report what would be removed, change nothing",
 )
 @click.option(
+    "--refresh-failure",
+    type=click.Choice(["warn", "fail"]),
+    default=None,
+    help=(
+        "What a failed git refresh does: warn uses the last checkout, "
+        "fail stops the run (default: the profile's on_refresh_failure)"
+    ),
+)
+@click.option(
     "--lock-timeout",
     type=float,
     default=DEFAULT_LOCK_WAIT,
@@ -1502,6 +1511,7 @@ def sync_cmd(
     skill_name: str | None,
     prune: bool,
     dry_run: bool,
+    refresh_failure: str | None,
     lock_timeout: float,
 ) -> None:
     """Sync skills using skill-bridge.yaml profile (sources -> all targets)."""
@@ -1527,6 +1537,9 @@ def sync_cmd(
     console.print(f"[bold]Profile:[/bold] {prof.name}  [bold]sources:[/bold] {source_label}")
 
     results = []
+    # A refresh that fails keeps its checkout; collecting it here is what makes
+    # that visible, instead of a warning from deeper down that CI never reads.
+    failures: list[RefreshFailure] = []
     if dry_run:
         console.print("[dim]Dry run: sync skipped, only pruning is reported.[/dim]")
     else:
@@ -1535,6 +1548,8 @@ def sync_cmd(
                 profile_name=profile,
                 config_path=config,
                 skill_name=skill_name,
+                on_refresh_failure=refresh_failure,
+                failures=failures,
                 lock_wait=lock_timeout,
             )
         except (FileNotFoundError, RemoteError) as exc:
@@ -1544,6 +1559,8 @@ def sync_cmd(
             # Nothing left to import is exactly when pruning matters most.
             console.print(f"{WARN} {exc}")
         _print_results(results)
+        for failure in failures:
+            console.print(f"{WARN} {failure.describe()}")
         console.print(f"\n[bold]Synced {len(results)} conversion(s)[/bold]")
 
     if not prune:
@@ -1582,7 +1599,21 @@ def sync_cmd(
     is_flag=True,
     help="Fetch each remote's current commit instead of reusing the checkout",
 )
-def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
+@click.option(
+    "--refresh-failure",
+    type=click.Choice(["warn", "fail"]),
+    default=None,
+    help=(
+        "What a failed refresh does: warn uses the last checkout, "
+        "fail stops the run (default: the profile's on_refresh_failure)"
+    ),
+)
+def fetch_cmd(
+    profile: str | None,
+    config: Path | None,
+    refresh: bool,
+    refresh_failure: str | None,
+) -> None:
     """Check out the profile's git sources and print where they landed.
 
     `sync` does this itself; the command exists to make the checkout
@@ -1606,10 +1637,14 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
         console.print(f"[dim]Profile '{prof.name}' has no git sources.[/dim]")
         return
 
+    policy = refresh_failure or prof.on_refresh_failure
+    failures: list[RefreshFailure] = []
     for loc in git_locs:
         assert loc.git is not None
         try:
-            path = checkout(loc.git, refresh=refresh)
+            path = checkout(
+                loc.git, refresh=refresh, on_failure=policy, failures=failures
+            )
         except RemoteError as exc:
             console.print(f"[red]{loc.git.label}[/red]")
             console.print(f"  {exc}")
@@ -1617,6 +1652,8 @@ def fetch_cmd(profile: str | None, config: Path | None, refresh: bool) -> None:
         console.print(f"{loc.format.value:<14} {loc.git.label}")
         console.print(f"  {ARROW} {path}")
 
+    for failure in failures:
+        console.print(f"{WARN} {failure.describe()}")
     console.print(f"\n[bold]{len(git_locs)} git source(s) ready[/bold]")
 
 

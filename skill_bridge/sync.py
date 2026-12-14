@@ -20,7 +20,12 @@ from skill_bridge.prune import (
     plan_removals,
     source_disappeared,
 )
-from skill_bridge.remote import checkout, checkout_dir
+from skill_bridge.remote import (
+    RefreshFailure,
+    checkout,
+    checkout_dir,
+    normalize_refresh_policy,
+)
 from skill_bridge.utils import slugify_name
 
 load_exporters()
@@ -50,7 +55,12 @@ def _detected_sources(
 
 
 def profile_sources(
-    profile: SyncProfile, *, project: Path | None = None, refresh: bool = False
+    profile: SyncProfile,
+    *,
+    project: Path | None = None,
+    refresh: bool = False,
+    on_refresh_failure: str | None = None,
+    failures: list[RefreshFailure] | None = None,
 ) -> list[SkillLocation]:
     """Resolve a profile's source harnesses, expanding ``sources: auto``.
 
@@ -71,16 +81,50 @@ def profile_sources(
             for fmt, path, one_scope in _detected_sources(profile.source_scope, project)
             if not (skip_targets and fmt in target_formats)
         ]
+    policy = normalize_refresh_policy(
+        on_refresh_failure or profile.on_refresh_failure
+    )
     if profile.sources:
-        return [_local(loc, refresh=refresh) for loc in profile.sources]
-    return [_local(profile.source, refresh=refresh)] if profile.source else []
+        return [
+            _local(
+                loc,
+                refresh=refresh,
+                on_refresh_failure=policy,
+                failures=failures,
+            )
+            for loc in profile.sources
+        ]
+    if profile.source is None:
+        return []
+    return [
+        _local(
+            profile.source,
+            refresh=refresh,
+            on_refresh_failure=policy,
+            failures=failures,
+        )
+    ]
 
 
-def _local(loc: SkillLocation, *, refresh: bool = False) -> SkillLocation:
+def _local(
+    loc: SkillLocation,
+    *,
+    refresh: bool = False,
+    on_refresh_failure: str = "warn",
+    failures: list[RefreshFailure] | None = None,
+) -> SkillLocation:
     """``loc`` with a real directory, checking a git source out if needed."""
     if loc.git is None:
         return loc
-    return replace(loc, path=checkout(loc.git, refresh=refresh))
+    return replace(
+        loc,
+        path=checkout(
+            loc.git,
+            refresh=refresh,
+            on_failure=on_refresh_failure,
+            failures=failures,
+        ),
+    )
 
 
 def _git_origin(loc: SkillLocation, skill_dir: Path) -> dict[str, str] | None:
@@ -204,13 +248,26 @@ def sync_profile(
     profile: SyncProfile,
     *,
     skill_name: str | None = None,
+    on_refresh_failure: str | None = None,
+    failures: list[RefreshFailure] | None = None,
 ) -> list[ConversionResult]:
-    """Convert source skills (one or many harnesses) to all targets in a profile."""
+    """Convert source skills (one or many harnesses) to all targets in a profile.
+
+    ``on_refresh_failure`` overrides the profile's setting, so a CI job can ask
+    for the strict behaviour without editing the config it shares. ``failures``
+    collects each repository that could not be refreshed, for the caller to
+    report: the default policy keeps the last checkout and only says so.
+    """
     # A run killed outright cannot clean up the directory it was staging in.
     for target in profile.targets:
         sweep_stale_holders(target.path)
 
-    sources = profile_sources(profile, refresh=True)
+    sources = profile_sources(
+        profile,
+        refresh=True,
+        on_refresh_failure=on_refresh_failure,
+        failures=failures,
+    )
     if not sources:
         raise FileNotFoundError(
             "No source harness found. Install or author skills somewhere first, "
@@ -252,13 +309,20 @@ def run_sync(
     config_path: Path | None = None,
     *,
     skill_name: str | None = None,
+    on_refresh_failure: str | None = None,
+    failures: list[RefreshFailure] | None = None,
     lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[ConversionResult]:
     """Convert every source to every target, under the profile's run lock."""
     config: BridgeConfig = load_config(config_path)
     profile = config.get_profile(profile_name)
     with exclusive_run(lock_path(config.config_path), wait=lock_wait):
-        return sync_profile(profile, skill_name=skill_name)
+        return sync_profile(
+            profile,
+            skill_name=skill_name,
+            on_refresh_failure=on_refresh_failure,
+            failures=failures,
+        )
 
 
 def run_prune(

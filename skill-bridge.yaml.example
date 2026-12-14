@@ -73,6 +73,10 @@ profiles:
         path: ~/.hermes/skills
     watch: true
     validate: true
+    # fail: a refresh that cannot reach the repository stops `sync` instead of
+    # converting the last checkout (what CI wants). The default, warn, keeps an
+    # offline machine able to sync and says which checkout it used.
+    on_refresh_failure: warn
 
   # Project-scoped skills checked into your repo
   project:

@@ -7,8 +7,10 @@ a profile names the repository, skill-bridge keeps a checkout in the cache, and
 The checkout is a cache, not a second source of truth. `sync` fetches the
 configured ref before it reads, so a `git push` reaches the harnesses; `watch`
 keeps reading the checkout it already has instead of fetching on every file
-event; and a fetch that fails falls back to the last checkout with a warning,
-because an offline laptop can still sync what it last saw.
+event; and a fetch that fails falls back to the last checkout, because an
+offline laptop can still sync what it last saw. That fallback is reported, and
+``on_refresh_failure: fail`` turns it into an error so CI cannot convert a
+checkout the run could not update.
 
 Nothing here guesses at credentials. Git is run with its terminal prompt
 disabled, so a private repository either works through the user's own ssh key
@@ -42,6 +44,27 @@ GIT_TIMEOUT = 300
 
 class RemoteError(RuntimeError):
     """A git source could not be read: missing repository, ref or git itself."""
+
+
+#: What a failed refresh does: keep the last checkout and report it (``warn``),
+#: or stop the run (``fail``). A warning alone cannot stop CI from converting
+#: content the run could not update, so a profile can ask for the error.
+REFRESH_POLICIES = ("warn", "fail")
+
+
+def normalize_refresh_policy(value: str | None) -> str:
+    """``value`` as one of `REFRESH_POLICIES`, ``warn`` when it is empty.
+
+    Called where a profile is read and again before git runs, so a misspelled
+    setting is reported as the setting rather than as an unknown state.
+    """
+    policy = str(value or "warn").strip().lower()
+    if policy not in REFRESH_POLICIES:
+        raise ValueError(
+            "on_refresh_failure must be one of "
+            f"{', '.join(REFRESH_POLICIES)}, not '{value}'"
+        )
+    return policy
 
 
 def _slug(url: str) -> str:
@@ -199,6 +222,22 @@ class GitSource:
             userinfo += ":" + quote(self.password, safe="")
         parts = urlsplit(self.url)
         return urlunsplit(parts._replace(netloc=f"{userinfo}@{parts.netloc}"))
+
+
+@dataclass(frozen=True)
+class RefreshFailure:
+    """A checkout that could not be updated, and the copy the run used instead."""
+
+    git: GitSource
+    error: RemoteError
+    path: Path
+
+    def describe(self) -> str:
+        """One line naming the repository, why it failed and what was read."""
+        return (
+            f"Could not refresh {self.git.label}: {self.error}. "
+            f"Using the checkout at {self.path}."
+        )
 
 
 def _ref_slug(ref: str) -> str:
@@ -407,15 +446,27 @@ def _inside(git: GitSource, dest: Path) -> Path:
     return path
 
 
-def checkout(git: GitSource, *, refresh: bool = False) -> Path:
+def checkout(
+    git: GitSource,
+    *,
+    refresh: bool = False,
+    on_failure: str = "warn",
+    failures: list[RefreshFailure] | None = None,
+) -> Path:
     """The directory to read skills from, cloning or updating as needed.
 
     ``refresh`` asks for the remote's current commit. Without it an existing
     checkout is read as it stands: a watch loop should not fetch on every file
-    event, and the source is local to the machine either way. A refresh that
-    fails keeps the checkout it already has and warns, so a run with no network
-    still converts what it converted last time.
+    event, and the source is local to the machine either way.
+
+    A refresh that fails keeps the checkout it already has, so a run with no
+    network still converts what it converted last time. ``on_failure="fail"``
+    raises instead: CI must not convert a checkout it could not update without
+    saying so. A caller that passes ``failures`` gets the attempt recorded
+    there and reports it itself, which is why this module then stays quiet;
+    without it the failure is a warning, for callers that print nothing.
     """
+    policy = normalize_refresh_policy(on_failure)
     dest = checkout_dir(git)
     if not (dest / ".git").is_dir():
         if dest.exists():
@@ -427,10 +478,15 @@ def checkout(git: GitSource, *, refresh: bool = False) -> Path:
         try:
             _refresh(git, dest)
         except RemoteError as exc:
-            warnings.warn(
-                f"Could not refresh {git.label}: {exc}. "
-                f"Using the checkout at {dest}.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+            failure = RefreshFailure(git, exc, dest)
+            if failures is not None:
+                failures.append(failure)
+            if policy == "fail":
+                raise RemoteError(
+                    f"Could not refresh {git.label}: {exc}. Refusing to read "
+                    f"the checkout at {dest}, which may be stale "
+                    "(on_refresh_failure: fail)"
+                ) from exc
+            if failures is None:
+                warnings.warn(failure.describe(), RuntimeWarning, stacklevel=2)
     return _inside(git, dest)

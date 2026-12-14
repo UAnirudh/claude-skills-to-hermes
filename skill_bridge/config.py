@@ -12,7 +12,7 @@ import yaml
 
 from skill_bridge.agent_paths import expand_path, global_skill_root, resolve_skill_path
 from skill_bridge.models import AgentFormat
-from skill_bridge.remote import GitSource
+from skill_bridge.remote import GitSource, normalize_refresh_policy
 
 DEFAULT_CONFIG_NAME = "skill-bridge.yaml"
 AUTO_SOURCE_TOKENS = {"auto", "all", "*"}
@@ -70,6 +70,10 @@ class SyncProfile:
     source_scope: str = "global"
     watch: bool = True
     validate: bool = True
+    #: What a failed git refresh does here: ``warn`` uses the last checkout,
+    #: ``fail`` stops the run. A profile that feeds CI should set ``fail`` so a
+    #: checkout the run could not update is never converted behind its back.
+    on_refresh_failure: str = "warn"
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any], project: Path | None = None) -> SyncProfile:
@@ -104,6 +108,9 @@ class SyncProfile:
             source_scope=str(data.get("scope", "global")),
             watch=bool(data.get("watch", True)),
             validate=bool(data.get("validate", True)),
+            on_refresh_failure=normalize_refresh_policy(
+                data.get("on_refresh_failure")
+            ),
         )
 
 
@@ -339,6 +346,10 @@ def config_to_dict(
             entry["scope"] = profile.source_scope
         entry["watch"] = profile.watch
         entry["validate"] = profile.validate
+        if profile.on_refresh_failure != "warn":
+            # Written only when it is not the default: a config that never
+            # mentions it reads as an offline-friendly one.
+            entry["on_refresh_failure"] = profile.on_refresh_failure
         profiles[name] = entry
 
     return {

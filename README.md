@@ -223,15 +223,24 @@ checkout is not on the machine — a fresh CI runner, or a cache that was cleare
 source was deleted, and `sync --prune` leaves them alone instead of deleting
 them. `skill-bridge fetch` (or the next `sync`) recreates the checkout at the
 same path and they compare normally again; a skill that really was removed from
-the repository is still reported as gone, and still pruned. Copies converted
-before this was recorded have no origin in their marker, so a missing checkout
-still reads the old way for them until the next sync writes it.
+the repository is still reported as gone, and still pruned. A copy is called
+not fetched only when neither the checkout nor the source its marker records
+can be found: when the recorded source still resolves, the copy is checked the
+normal way, so a missing cache entry never hides a real change. Copies
+converted before this was recorded have no origin in their marker, so a missing
+checkout still reads the old way for them until the next sync writes it.
 
 `sync` fetches the configured ref
 before it reads, so a push reaches the harnesses on the next run; `watch` keeps
 reading the checkout it already has rather than fetching on every file event. A
 fetch that fails — a laptop offline, a remote that is down — keeps the last
-checkout and warns, so the run still converts what it converted last time.
+checkout, and the run prints which repository it could not refresh and which
+checkout it read instead, so nothing is converted quietly from content the run
+could not update. Add `on_refresh_failure: fail` to the profile (or pass
+`--refresh-failure fail` to `sync` or `fetch`) to make that failure stop the run
+with exit status 1 instead; `warn`, the default, is what lets an offline machine
+still sync. CI should use `fail`: a warning can be missed, but a failed refresh
+then fails the job instead of converting a checkout that may be stale.
 `skill-bridge fetch` checks the sources out and prints where each one landed,
 which is the copy a run reads (`--refresh` fetches current commits first).
 
@@ -438,8 +447,8 @@ skill-bridge validate <skill-dir> [--harness <fmt> [--fail-on-lossy]]
 skill-bridge lint <skill-dir> [--harness <fmt>] [--matrix]
 skill-bridge convert <path> --to <format> [--to ...] [-o output]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project]
-skill-bridge sync [--profile NAME] [--skill NAME] [--prune [--dry-run]] [--lock-timeout S]
-skill-bridge fetch [--profile NAME] [-c PATH] [--refresh]   # check out the profile's git sources
+skill-bridge sync [--profile NAME] [--skill NAME] [--prune [--dry-run]] [--refresh-failure warn|fail] [--lock-timeout S]
+skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--refresh-failure warn|fail]   # check out the profile's git sources
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]

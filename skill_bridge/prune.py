@@ -100,12 +100,26 @@ def pending_fetch(skill_dir: Path) -> Path | None:
     next `sync` — recreates it at this same path, because the path is derived
     from the repository and ref alone. Callers that would delete the copy or
     convert it onward have to wait instead of acting on it.
+
+    The checkout's absence is only the answer when nothing else can find the
+    source: a recorded source directory that still exists means this is a
+    copy whose source changed, not one that was never fetched.
     """
     origin = git_origin(skill_dir)
     if origin is None:
         return None
     dest = checkout_dir(origin[0])
-    return None if (dest / ".git").is_dir() else dest
+    if (dest / ".git").is_dir():
+        return None
+    # A source the marker records that still resolves is proof the source is
+    # reachable, whatever this machine's cache holds: a checkout copied to
+    # another path, or one read through a symlink. A missing cache entry then
+    # proves nothing, so the copy is checked the normal way instead of being
+    # labelled "not fetched" and left alone for good.
+    source = recorded_source(skill_dir)
+    if source is not None and source.is_dir():
+        return None
+    return dest
 
 
 def source_disappeared(skill_dir: Path) -> str | None:

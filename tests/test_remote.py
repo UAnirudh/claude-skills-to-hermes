@@ -12,6 +12,7 @@ import base64
 import shutil
 import subprocess
 import threading
+import warnings
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from skill_bridge.config import (
     save_config,
 )
 from skill_bridge.diff import diff_profile
-from skill_bridge.doctor import UNFETCHED, diagnose
+from skill_bridge.doctor import STALE, UNFETCHED, diagnose
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import read_marker
 from skill_bridge.prune import pending_fetch, plan_removals, source_disappeared
@@ -87,15 +88,18 @@ def read_skill(path: Path) -> str:
 
 
 def write_profile(
-    root: Path, *, sources: list[dict], targets: list[dict], name: str = "default"
+    root: Path,
+    *,
+    sources: list[dict],
+    targets: list[dict],
+    name: str = "default",
+    **extra: object,
 ) -> Path:
     path = root / "skill-bridge.yaml"
+    profile: dict[str, object] = {"sources": sources, "targets": targets, **extra}
     path.write_text(
         yaml.safe_dump(
-            {
-                "default_profile": name,
-                "profiles": {name: {"sources": sources, "targets": targets}},
-            },
+            {"default_profile": name, "profiles": {name: profile}},
             sort_keys=False,
         ),
         encoding="utf-8",
@@ -961,3 +965,186 @@ def test_doctor_prints_not_fetched_with_the_command_that_helps(tmp_path):
     assert "Not fetched" in result.output
     assert "skill-bridge fetch" in result.output
     assert "Source gone" not in result.output
+
+
+def test_a_copy_whose_recorded_source_resolves_is_not_called_unfetched(tmp_path):
+    repo = make_repo(tmp_path)
+    target = sync_one(repo, tmp_path)
+    copy = target / "code-review"
+    recorded = Path(read_marker(copy)["source-path"])
+    lose_the_checkout(tmp_path, repo)
+    # The source the marker names still resolves — a checkout copied to another
+    # path, or one this machine still reads. A missing cache entry then proves
+    # nothing, so this is a source that changed, not one never fetched.
+    recorded.mkdir(parents=True)
+
+    assert pending_fetch(copy) is None
+    assert source_disappeared(copy) == "source directory no longer holds a SKILL.md"
+
+    report = diagnose([SkillLocation(format=AgentFormat.HERMES, path=target)])
+
+    assert [finding.kind for finding in report.findings] == [STALE]
+
+
+# --- a refresh that fails --------------------------------------------------
+
+
+def test_a_failed_refresh_can_stop_the_run_instead_of_warning(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    first = checkout(source)
+    repo.rename(tmp_path / "moved-away")
+
+    with pytest.raises(RemoteError, match="on_refresh_failure: fail"):
+        checkout(source, refresh=True, on_failure="fail")
+
+    # The last checkout is still there: the run stopped before converting it.
+    assert "Read the diff." in read_skill(first)
+
+
+def test_a_collected_refresh_failure_is_reported_by_the_caller(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    first = checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+
+    with warnings.catch_warnings():
+        # A collected failure is the caller's to print, not also a warning.
+        warnings.simplefilter("error")
+        path = checkout(source, refresh=True, failures=failures)
+
+    assert path == first
+    assert len(failures) == 1
+    assert "Using the checkout" in failures[0].describe()
+    assert "skills-repo" in failures[0].describe()
+
+
+def test_an_unknown_refresh_policy_names_the_setting(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+
+    with pytest.raises(ValueError, match="on_refresh_failure"):
+        checkout(source, refresh=True, on_failure="maybe")
+
+
+def test_a_profile_can_make_a_failed_refresh_an_error(tmp_path):
+    repo = make_repo(tmp_path)
+    target = tmp_path / "target"
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(target)}],
+        on_refresh_failure="fail",
+    )
+    profile = load_config(path).get_profile(None)
+    assert profile.on_refresh_failure == "fail"
+
+    sync_profile(profile)
+    commit_change(repo, "New instructions.")
+    repo.rename(tmp_path / "moved-away")
+
+    with pytest.raises(RemoteError, match="on_refresh_failure"):
+        sync_profile(profile)
+
+    # The stale checkout was left alone instead of converted behind our back.
+    assert "New instructions." not in read_skill(target)
+
+
+def test_the_refresh_policy_round_trips_through_a_profile(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": "https://example.com/s.git"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        on_refresh_failure="fail",
+    )
+
+    loaded = load_config(path)
+    assert loaded.profiles["default"].on_refresh_failure == "fail"
+
+    again = save_config(loaded, tmp_path / "again.yaml")
+    assert "on_refresh_failure: fail" in again.read_text(encoding="utf-8")
+
+
+def test_the_default_refresh_policy_is_not_written_out(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": "https://example.com/s.git"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    loaded = load_config(path)
+    assert loaded.profiles["default"].on_refresh_failure == "warn"
+
+    again = save_config(loaded, tmp_path / "again.yaml")
+    assert "on_refresh_failure" not in again.read_text(encoding="utf-8")
+
+
+def test_an_unknown_refresh_policy_in_a_profile_is_rejected(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": "https://example.com/s.git"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        on_refresh_failure="stop",
+    )
+
+    with pytest.raises(ValueError, match="on_refresh_failure"):
+        load_config(path)
+
+
+def test_the_sync_command_says_when_it_used_an_old_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main, ["sync", "-c", str(tmp_path / "skill-bridge.yaml")]
+    )
+
+    assert result.exit_code == 0, result.output
+    # Rich wraps the line at the console width; the sentence itself is intact.
+    printed = " ".join(result.output.split())
+    assert "Could not refresh" in printed
+    assert "Using the checkout" in printed
+
+
+def test_the_sync_command_can_fail_on_a_stale_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "sync",
+            "-c",
+            str(tmp_path / "skill-bridge.yaml"),
+            "--refresh-failure",
+            "fail",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "on_refresh_failure" in result.output
+
+
+def test_the_fetch_command_can_fail_on_a_stale_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "fetch",
+            "-c",
+            str(tmp_path / "skill-bridge.yaml"),
+            "--refresh",
+            "--refresh-failure",
+            "fail",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "Could not refresh" in result.output
