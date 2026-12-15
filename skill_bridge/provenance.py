@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from skill_bridge.models import AgentFormat
+from skill_bridge.utils import link_stays_inside
 
 MARKER_FILENAME = ".skill-bridge.json"
 GENERATOR = "skill-bridge"
@@ -59,8 +60,11 @@ def tree_hash(root: Path) -> str:
     from itself.
     """
     digest = hashlib.sha256()
+    real_root = Path(root).resolve()
     for entry in sorted(Path(root).rglob("*")):
         if entry.is_dir() or entry.name == MARKER_FILENAME:
+            continue
+        if entry.is_symlink() and not link_stays_inside(real_root, entry):
             continue
         digest.update(entry.relative_to(root).as_posix().encode("utf-8"))
         digest.update(b"\0")
@@ -78,9 +82,12 @@ def tree_files(root: Path) -> dict[str, bytes] | None:
     rather than "empty".
     """
     files: dict[str, bytes] = {}
+    real_root = Path(root).resolve()
     try:
         for entry in sorted(Path(root).rglob("*")):
             if entry.is_dir() or entry.name == MARKER_FILENAME:
+                continue
+            if entry.is_symlink() and not link_stays_inside(real_root, entry):
                 continue
             files[entry.relative_to(root).as_posix()] = entry.read_bytes()
     except OSError:

@@ -11,6 +11,8 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as installed_version
 from pathlib import Path
 
+import pytest
+
 from skill_bridge import provenance
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import (
@@ -235,3 +237,21 @@ def test_bless_still_works_when_the_source_cannot_be_read(tmp_path, monkeypatch)
     assert marker["output-sha"] == real_tree_hash(skill)
     assert "source-sha" not in marker
     assert marker["local-changes"] is True
+
+
+def test_tree_hash_and_files_ignore_a_link_outside_the_skill(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("ONE\n", encoding="utf-8")
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: s\n---\n\nBody\n", encoding="utf-8")
+    try:
+        (skill / "leak.md").symlink_to(outside)
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+
+    first = tree_hash(skill)
+    outside.write_text("TWO\n", encoding="utf-8")
+
+    assert tree_hash(skill) == first
+    assert "leak.md" not in (tree_files(skill) or {})

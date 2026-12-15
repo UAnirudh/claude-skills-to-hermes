@@ -33,8 +33,8 @@ class CursorExporter(FormatExporter):
     ) -> ConversionResult:
         name = slugify_name(skill_name or bundle.name)
         dest = prepare_dest(output_root, name)
-        copy_skill_tree(bundle.root, dest)
-        warnings = normalize_reference_dirs(bundle, dest)
+        warnings = copy_skill_tree(bundle.root, dest)
+        warnings.extend(normalize_reference_dirs(bundle, dest))
 
         fm: dict[str, Any] = build_standard_frontmatter(
             bundle, name, target=self.format_id

@@ -31,8 +31,8 @@ class ClaudeCodeExporter(FormatExporter):
     ) -> ConversionResult:
         name = slugify_name(skill_name or bundle.name)
         dest = prepare_dest(output_root, name)
-        copy_skill_tree(bundle.root, dest)
-        warnings = normalize_reference_dirs(bundle, dest)
+        warnings = copy_skill_tree(bundle.root, dest)
+        warnings.extend(normalize_reference_dirs(bundle, dest))
 
         # Claude Code reads origin/allowed-tools/model/paths/etc. natively, so
         # the shared table already puts every field it understands at top level.

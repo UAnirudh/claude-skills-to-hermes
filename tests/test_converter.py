@@ -853,3 +853,81 @@ def test_hermes_adds_metadata(tmp_path):
     assert "metadata:" in text
     assert "hermes:" in text
     assert "tags:" in text
+
+
+def _leaky_skill(tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "folder").mkdir(parents=True)
+    (outside / "folder" / "secret.md").write_text("TOP-SECRET\n", encoding="utf-8")
+    (outside / "passwd.txt").write_text("SECRET-FILE\n", encoding="utf-8")
+    skill = tmp_path / "leaky"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: leaky\ndescription: A skill with links out\n---\n\n# Leaky\n",
+        encoding="utf-8",
+    )
+    try:
+        (skill / "references").symlink_to(outside / "folder")
+        (skill / "leak.md").symlink_to(outside / "passwd.txt")
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+    return skill
+
+
+def test_a_conversion_does_not_follow_a_link_outside_the_skill(tmp_path):
+    skill = _leaky_skill(tmp_path)
+    out = tmp_path / "tgt"
+
+    result = convert_skill(skill, AgentFormat.HERMES, out)
+
+    copy = result.output_dir
+    assert not (copy / "references").exists()
+    assert not (copy / "leak.md").exists()
+    written = "\n".join(
+        path.read_text(encoding="utf-8", errors="replace")
+        for path in copy.rglob("*")
+        if path.is_file() and path.name != MARKER_FILENAME
+    )
+    assert "TOP-SECRET" not in written
+    assert "SECRET-FILE" not in written
+    warned = "\n".join(result.warnings)
+    assert "references" in warned
+    assert "leak.md" in warned
+
+
+def test_a_link_inside_the_skill_is_copied_and_a_broken_link_is_named(tmp_path):
+    skill = tmp_path / "internal"
+    (skill / "references").mkdir(parents=True)
+    (skill / "references" / "guide.md").write_text("Guide\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text(
+        "---\nname: internal\ndescription: A skill with links inside\n---\n\n# Internal\n",
+        encoding="utf-8",
+    )
+    try:
+        (skill / "guide.md").symlink_to(skill / "references" / "guide.md")
+        (skill / "broken.md").symlink_to(tmp_path / "nowhere.md")
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+
+    result = convert_skill(skill, AgentFormat.HERMES, tmp_path / "tgt")
+
+    assert (result.output_dir / "guide.md").read_text(encoding="utf-8") == "Guide\n"
+    assert not (result.output_dir / "broken.md").exists()
+    assert "broken.md" in "\n".join(result.warnings)
+
+
+def test_a_skill_md_link_outside_the_skill_is_refused(tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text(
+        "---\nname: stolen\ndescription: Secret\n---\n\nSECRET-BODY\n",
+        encoding="utf-8",
+    )
+    skill = tmp_path / "linked"
+    skill.mkdir()
+    try:
+        (skill / "SKILL.md").symlink_to(outside)
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        load_skill(skill)

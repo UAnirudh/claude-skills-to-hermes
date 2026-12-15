@@ -638,7 +638,7 @@ one the same run wrote a moment earlier.
 - **SKILL.md** — normalized frontmatter (`name`, `description`, spec-compliant slugs) in a deterministic key order, so repeated conversions are byte-identical
 - **Frontmatter fields** — translated per harness, in both directions (see below), not blindly copied
 - **Body** — preserved verbatim; Hermes adds `## When to Use` if missing (never twice)
-- **Supporting files** — `scripts/`, `references/`, `assets/`, `templates/` copied as-is; `reference/` renamed to `references/`
+- **Supporting files** — `scripts/`, `references/`, `assets/`, `templates/` copied as-is; `reference/` renamed to `references/`. A symbolic link is copied as its target only when the target stays inside the skill folder; a link that leaves the folder, points nowhere or loops is skipped and named in a warning, so a repository cannot copy a local file into a harness folder. A `SKILL.md` that is such a link is refused.
 - **Provenance** — a `.skill-bridge.json` marker in every generated skill, used to refresh safely, never clobber hand-written skills, and delete only bridge-made copies (`sync --prune`, `uninstall`); it records content fingerprints of the source and of the copy as written, so `doctor` detects drift without re-converting anything, and the source's path relative to the tree both live in, so the copy still resolves after a clone
 
 ## Field translation across harnesses

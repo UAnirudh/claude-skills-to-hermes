@@ -55,8 +55,8 @@ class OpenAgentsExporter(FormatExporter):
 
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
-        copy_skill_tree(bundle.root, dest)
-        warnings = normalize_reference_dirs(bundle, dest)
+        warnings = copy_skill_tree(bundle.root, dest)
+        warnings.extend(normalize_reference_dirs(bundle, dest))
         fm = build_standard_frontmatter(bundle, name, target=self.format_id)
         (dest / "SKILL.md").write_text(
             render_skill_md(fm, bundle.body), encoding="utf-8"

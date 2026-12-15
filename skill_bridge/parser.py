@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 from skill_bridge.models import AgentFormat, SkillBundle
+from skill_bridge.utils import link_stays_inside
 
 FRONTMATTER_RE = re.compile(
     r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n?",
@@ -114,6 +115,11 @@ def load_skill(skill_dir: Path) -> SkillBundle:
     )
     if skill_md is None:
         raise FileNotFoundError(f"No SKILL.md found in {skill_dir}")
+    if skill_md.is_symlink() and not link_stays_inside(skill_dir, skill_md):
+        raise ValueError(
+            f"{skill_md.name} in {skill_dir} is a symbolic link that leaves the "
+            "skill folder"
+        )
 
     text = skill_md.read_text(encoding="utf-8")
     frontmatter, body = parse_frontmatter(text)

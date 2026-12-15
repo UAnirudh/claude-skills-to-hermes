@@ -58,26 +58,80 @@ def render_skill_md(frontmatter: dict[str, Any], body: str) -> str:
     return f"---\n{dump_frontmatter(frontmatter)}\n---\n\n{body}"
 
 
+def link_stays_inside(root: Path, item: Path) -> bool:
+    """True when ``item`` resolves to an existing path under ``root``.
+
+    ``root`` should be resolved already. A link to nothing, or to a path on
+    another drive, answers False.
+    """
+    try:
+        item.resolve(strict=True).relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def copy_skill_tree(
     source: Path,
     dest: Path,
     *,
     exclude: set[str] | None = None,
-) -> None:
+) -> list[str]:
+    """Copy a skill's files into ``dest`` and name the links it did not follow.
+
+    Symbolic links that point outside the skill folder, point nowhere or lead
+    back into it are skipped and named in a warning. A repository could
+    otherwise make a conversion copy a local file it never held into a
+    harness folder. A link that stays inside the folder is copied as its
+    target.
+    """
     exclude = exclude or set()
+    warnings: list[str] = []
     dest.mkdir(parents=True, exist_ok=True)
-    for item in source.iterdir():
-        if item.name in exclude or item.name.lower() == "skill.md":
-            continue
-        if item.name == "SKILL.md":
-            continue
-        target = dest / item.name
-        if item.is_dir():
-            if target.exists():
-                shutil.rmtree(target)
-            shutil.copytree(item, target)
-        else:
-            shutil.copy2(item, target)
+    root = source.resolve()
+    pending: list[tuple[Path, Path, str, tuple[Path, ...]]] = [
+        (source, dest, "", (root,))
+    ]
+    while pending:
+        src_dir, dst_dir, prefix, ancestors = pending.pop()
+        for item in sorted(src_dir.iterdir(), key=lambda path: path.name):
+            if not prefix and (item.name in exclude or item.name.lower() == "skill.md"):
+                continue
+            shown = f"{prefix}{item.name}"
+            child_ancestors = ancestors
+            if item.is_symlink():
+                try:
+                    real = item.resolve(strict=True)
+                except OSError:
+                    warnings.append(
+                        f"Skipped symbolic link {shown}: its target does not exist"
+                    )
+                    continue
+                try:
+                    real.relative_to(root)
+                except ValueError:
+                    warnings.append(
+                        f"Skipped symbolic link {shown}: it points outside the "
+                        "skill folder"
+                    )
+                    continue
+                if item.is_dir():
+                    if real in ancestors:
+                        warnings.append(
+                            f"Skipped symbolic link {shown}: it leads back into "
+                            "the skill folder"
+                        )
+                        continue
+                    child_ancestors = ancestors + (real,)
+            target = dst_dir / item.name
+            if item.is_dir():
+                if target.exists():
+                    shutil.rmtree(target)
+                target.mkdir(parents=True, exist_ok=True)
+                pending.append((item, target, f"{shown}/", child_ancestors))
+            else:
+                shutil.copy2(item, target)
+    return warnings
 
 
 def normalize_reference_dirs(bundle: SkillBundle, dest: Path) -> list[str]:

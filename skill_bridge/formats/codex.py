@@ -31,8 +31,8 @@ class CodexExporter(FormatExporter):
     ) -> ConversionResult:
         name = slugify_name(skill_name or bundle.name)
         dest = prepare_dest(output_root, name)
-        copy_skill_tree(bundle.root, dest)
-        warnings = normalize_reference_dirs(bundle, dest)
+        warnings = copy_skill_tree(bundle.root, dest)
+        warnings.extend(normalize_reference_dirs(bundle, dest))
 
         # Codex reads name/description from SKILL.md; Cursor/Claude extras stay
         # in metadata.skill-bridge so converting back restores them.
