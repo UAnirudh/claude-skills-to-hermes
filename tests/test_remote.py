@@ -420,6 +420,60 @@ def test_a_missing_repository_is_reported(tmp_path):
         checkout(git_source(tmp_path / "not-a-repository"))
 
 
+def test_a_missing_repository_error_names_the_reason_not_gits_footer(tmp_path):
+    with pytest.raises(RemoteError) as caught:
+        checkout(git_source(tmp_path / "not-a-repository"))
+
+    message = str(caught.value)
+    assert "not-a-repository" in message
+    assert "and the repository exists" not in message
+
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+    checkout(source, refresh=True, failures=failures)
+
+    message = str(failures[0].error)
+    assert "does not appear to be a git repository" in message
+    assert "and the repository exists" not in message
+
+
+def test_a_denied_ssh_key_says_so_and_adds_the_hint(tmp_path, monkeypatch):
+    fake = tmp_path / "fake-ssh.py"
+    fake.write_text(
+        "import sys\n"
+        "sys.stderr.write('git@example.invalid: Permission denied (publickey).\\n')\n"
+        "sys.exit(255)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("GIT_SSH", raising=False)
+    monkeypatch.setenv("GIT_SSH_COMMAND", f'"{sys.executable}" "{fake}"')
+
+    with pytest.raises(RemoteError) as caught:
+        checkout(GitSource.parse("ssh://git@example.invalid/skills.git"))
+
+    message = str(caught.value)
+    assert "Permission denied (publickey)" in message
+    assert "private repository needs credentials" in message
+    assert "and the repository exists" not in message
+
+
+def test_a_git_command_that_times_out_says_how_long_it_waited(monkeypatch):
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired(["git", "clone"], 300)
+
+    monkeypatch.setattr("skill_bridge.remote.subprocess.run", slow)
+
+    with pytest.raises(RemoteError) as caught:
+        checkout(git_source("https://example.invalid/s.git"))
+
+    message = str(caught.value)
+    assert "git clone did not finish within 300s" in message
+    assert "network may be down" in message
+
+
 def test_git_missing_from_path_is_explained(monkeypatch):
     monkeypatch.setattr("skill_bridge.remote.shutil.which", lambda name: None)
     with pytest.raises(RemoteError, match="needs git on PATH"):

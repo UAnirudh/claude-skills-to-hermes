@@ -354,11 +354,14 @@ helper that already holds the credential, or a token in the URL
 saying so instead of opening a password prompt, a helper's window (the one Git
 Credential Manager, shipped with git on Windows and macOS, puts up for a
 rejected token) or a passphrase or host-key question on the terminal. A token
-in
-the URL is used only to authenticate: it is removed from the repository's
+in the URL is used only to authenticate: it is removed from the repository's
 name, so `sync`, `fetch`, `doctor` and error messages never print it, and it is
 passed to git for one command instead of being copied into the clone's config
-in the cache.
+in the cache. When git fails, the message names the reason instead of the last
+line of git's advice: a missing repository, a denied ssh key or an unknown
+host, and a denied key or a disabled prompt adds what a private repository
+needs. A git command that runs past its five-minute limit says how long it
+waited and that the network may be down or too slow.
 
 A token can also be named rather than written down, which keeps it out of the
 profile entirely:

@@ -478,21 +478,86 @@ def _run(
         )
     except subprocess.TimeoutExpired as exc:
         raise RemoteError(
-            f"git {args[0]} did not finish within {GIT_TIMEOUT}s"
+            f"git {args[0]} did not finish within {GIT_TIMEOUT}s: the network "
+            "may be down or too slow. Check the repository URL and your "
+            "connection, then try again"
         ) from exc
     except OSError as exc:
         raise RemoteError(f"Could not run git {args[0]}: {exc}") from exc
     if proc.returncode == 0:
         return proc.stdout
     output = (proc.stderr or proc.stdout or "").strip()
-    lines = [line.strip() for line in output.splitlines() if line.strip()]
-    detail = lines[-1] if lines else f"exit {proc.returncode}"
-    if "terminal prompts disabled" in output:
+    detail = _git_error_detail(output, proc.returncode)
+    lowered = output.lower()
+    if (
+        "terminal prompts disabled" in lowered
+        or "permission denied" in lowered
+        or "host key verification failed" in lowered
+    ):
         detail += (
             " (a private repository needs credentials git can use without a "
             "prompt: an ssh key, a credential helper or a token in the URL)"
         )
     raise RemoteError(f"git {args[0]} failed: {detail}")
+
+
+#: Phrases that name why git failed, in the order git prints them. The advice
+#: footer git ends remote errors with matches none of these.
+_GIT_CAUSES = (
+    "permission denied",
+    "host key verification failed",
+    "could not resolve hostname",
+    "connection refused",
+    "connection timed out",
+    "operation timed out",
+    "connection reset",
+    "unable to access",
+    "authentication failed",
+    "does not appear to be a git repository",
+    "does not exist",
+    "repository not found",
+    "no such file or directory",
+    "not a git repository",
+    "would clobber existing tag",
+    "early eof",
+    "rpc failed",
+    "ssl",
+    "tls",
+    "returned error",
+)
+
+
+def _git_error_detail(output: str, returncode: int) -> str:
+    """The most useful line of git's error output, without its advice footer.
+
+    Git ends most remote failures with the same two lines ("Please make sure
+    you have the correct access rights" / "and the repository exists."), so
+    taking the last line reported only the tail of that advice and lost the
+    reason above it: a missing repository, a denied ssh key or an unknown
+    host. A line naming the cause comes first, then the first `fatal:` or
+    `error:` line, then the last line left.
+    """
+    advice = {
+        "please make sure you have the correct access rights",
+        "and the repository exists.",
+    }
+    lines = [
+        line.strip()
+        for line in output.splitlines()
+        if line.strip() and line.strip().lower() not in advice
+    ]
+    if not lines:
+        return f"exit {returncode}"
+    chosen = next(
+        (line for line in lines if any(cause in line.lower() for cause in _GIT_CAUSES)),
+        None,
+    )
+    if chosen is None:
+        chosen = next(
+            (line for line in lines if line.startswith(("fatal:", "error:"))),
+            lines[-1],
+        )
+    return chosen.removeprefix("fatal: ").removeprefix("error: ")
 
 
 def _rmtree(path: Path) -> None:
