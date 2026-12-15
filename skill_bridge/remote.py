@@ -491,7 +491,7 @@ def _run(
     lowered = output.lower()
     if (
         "terminal prompts disabled" in lowered
-        or "permission denied" in lowered
+        or "permission denied (public" in lowered
         or "host key verification failed" in lowered
     ):
         detail += (

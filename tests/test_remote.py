@@ -2269,3 +2269,22 @@ def test_a_copy_keeps_its_origin_when_the_cache_root_is_a_symlink(
     origin = read_marker(target / "code-review")["source-git"]
     assert origin["path"] == "skills/code-review"
     assert origin["url"] == str(repo)
+
+
+def test_a_local_permission_error_does_not_get_the_credentials_hint(monkeypatch):
+    def denied(*args, **kwargs):
+        return subprocess.CompletedProcess(
+            args[0],
+            128,
+            "",
+            "fatal: cannot open '/private/skills': Permission denied\n",
+        )
+
+    monkeypatch.setattr("skill_bridge.remote.subprocess.run", denied)
+
+    with pytest.raises(RemoteError) as caught:
+        checkout(git_source("https://example.invalid/s.git"))
+
+    message = str(caught.value)
+    assert "Permission denied" in message
+    assert "private repository needs credentials" not in message
