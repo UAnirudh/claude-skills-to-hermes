@@ -197,7 +197,13 @@ def _git_origin(loc: SkillLocation, skill_dir: Path) -> dict[str, str] | None:
     if loc.git is None:
         return None
     try:
-        inner = Path(os.path.relpath(skill_dir, checkout_dir(loc.git))).as_posix()
+        # The skill folder comes from find_skills, which resolves the checkout,
+        # while the cache path is used as written. A cache root reached through
+        # a symbolic link (or a macOS /tmp alias) would otherwise make the
+        # relative path start with '..', and the marker would lose its origin.
+        inner = Path(
+            os.path.relpath(Path(skill_dir).resolve(), checkout_dir(loc.git).resolve())
+        ).as_posix()
     except ValueError:  # different drives on Windows
         return None
     if inner.startswith(".."):

@@ -26,7 +26,7 @@ import yaml
 from click.testing import CliRunner
 
 from skill_bridge import cache, remote
-from skill_bridge.cache import cache_root
+from skill_bridge.cache import CACHE_ENV, cache_root
 from skill_bridge.cli import main
 from skill_bridge.config import (
     BridgeConfig,
@@ -2249,3 +2249,23 @@ def test_a_failed_submodule_update_keeps_the_last_checkout(tmp_path, monkeypatch
     assert after == before
     skill = path / "vendor" / "lib" / "skills" / "code-review" / "SKILL.md"
     assert "Read the diff." in skill.read_text(encoding="utf-8")
+
+
+def test_a_copy_keeps_its_origin_when_the_cache_root_is_a_symlink(
+    tmp_path, monkeypatch
+):
+    real_cache = tmp_path / "real-cache"
+    real_cache.mkdir()
+    link = tmp_path / "cache-link"
+    try:
+        link.symlink_to(real_cache)
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+    monkeypatch.setenv(CACHE_ENV, str(link))
+    repo = make_repo(tmp_path)
+
+    target = sync_one(repo, tmp_path)
+
+    origin = read_marker(target / "code-review")["source-git"]
+    assert origin["path"] == "skills/code-review"
+    assert origin["url"] == str(repo)
