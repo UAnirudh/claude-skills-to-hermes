@@ -108,7 +108,7 @@ def pending_fetch(skill_dir: Path) -> Path | None:
     origin = git_origin(skill_dir)
     if origin is None:
         return None
-    dest = checkout_dir(origin[0])
+    dest = checkout_dir(origin[0]).resolve()
     if (dest / ".git").is_dir():
         return None
     # A source the marker records that still resolves is proof the source is
@@ -119,6 +119,8 @@ def pending_fetch(skill_dir: Path) -> Path | None:
     source = recorded_source(skill_dir)
     if source is not None and source.is_dir():
         return None
+    # Resolved, like the path `remote.checkout` returns once the fetch has
+    # created it: the two spellings name one checkout.
     return dest
 
 

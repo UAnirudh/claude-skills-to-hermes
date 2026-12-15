@@ -743,28 +743,34 @@ def _refresh(git: GitSource, dest: Path) -> None:
 
 
 def _inside(git: GitSource, dest: Path) -> Path:
-    """The folder a git source reads, which must stay inside the checkout.
+    """The resolved folder a git source reads, which must stay inside the checkout.
 
     A repository can store a folder as a symbolic link, and a link that
     resolves outside the checkout would make a profile read a directory it
     never named. `_subdir_path` refuses `..` and absolute paths; this refuses
     the same escape through a link at read time.
+
+    The path returned is always resolved: a cache root or a folder inside the
+    checkout reached through a symbolic link gives the same path as its real
+    location, so callers never compare a resolved path with an unresolved one.
     """
+    root = Path(dest).resolve()
     if not git.subdir:
-        return dest
-    path = dest / git.subdir
+        return root
+    path = root / git.subdir
     if not path.is_dir():
         raise RemoteError(
             f"{git.label} has no directory '{git.subdir}' in the checkout at {dest}"
         )
     try:
-        path.resolve(strict=True).relative_to(dest.resolve(strict=True))
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(root)
     except (OSError, ValueError):
         raise RemoteError(
             f"{git.label} directory '{git.subdir}' resolves outside the checkout "
             f"at {dest}"
         ) from None
-    return path
+    return resolved
 
 
 def checkout(
@@ -776,7 +782,7 @@ def checkout(
     allow_fetch: bool = True,
     lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> Path:
-    """The directory to read skills from, cloning or updating as needed.
+    """The resolved directory to read skills from, cloning or updating as needed.
 
     ``refresh`` asks for the remote's current commit. Without it an existing
     checkout is read as it stands: a watch loop should not fetch on every file
@@ -829,7 +835,7 @@ def checkout(
                 # policy says.
                 raise
             except RemoteError as exc:
-                failure = RefreshFailure(git, exc, dest)
+                failure = RefreshFailure(git, exc, dest.resolve())
                 if failures is not None:
                     failures.append(failure)
                 if policy == "fail":

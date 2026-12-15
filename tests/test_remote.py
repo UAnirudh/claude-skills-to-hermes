@@ -241,6 +241,8 @@ def test_a_subdir_symlink_inside_the_checkout_still_works(tmp_path):
     path = checkout(git_source(repo, subdir="alias"))
 
     assert "Read the diff." in read_skill(path)
+    assert path == path.resolve()
+    assert path.name == "skills"
 
 
 def test_a_repository_is_checked_out_into_the_cache(tmp_path):
@@ -249,7 +251,7 @@ def test_a_repository_is_checked_out_into_the_cache(tmp_path):
 
     path = checkout(source)
 
-    assert path == checkout_dir(source) / "skills"
+    assert path == (checkout_dir(source) / "skills").resolve()
     assert path.is_dir()
     assert (path / "code-review" / "SKILL.md").is_file()
 
@@ -710,7 +712,7 @@ def test_watch_roots_include_the_checkout(tmp_path):
 
     roots = watch_roots(profile)
 
-    assert roots == [checkout_dir(git_source(repo)) / "skills"]
+    assert roots == [(checkout_dir(git_source(repo)) / "skills").resolve()]
 
 
 # --- one lock per checkout ------------------------------------------------
@@ -1345,7 +1347,7 @@ def test_a_missing_checkout_is_waiting_rather_than_stale(tmp_path):
     copy = target / "code-review"
     lose_the_checkout(tmp_path, repo)
 
-    assert pending_fetch(copy) == checkout_dir(git_source(repo))
+    assert pending_fetch(copy) == checkout_dir(git_source(repo)).resolve()
     assert source_disappeared(copy) is None
 
 
@@ -2284,6 +2286,46 @@ def test_a_copy_keeps_its_origin_when_the_cache_root_is_a_symlink(
     origin = read_marker(target / "code-review")["source-git"]
     assert origin["path"] == "skills/code-review"
     assert origin["url"] == str(repo)
+
+
+def test_checkout_and_inside_return_resolved_paths_through_a_symlinked_cache(
+    tmp_path, monkeypatch
+):
+    real_cache = tmp_path / "real-cache"
+    real_cache.mkdir()
+    link = tmp_path / "cache-link"
+    try:
+        link.symlink_to(real_cache)
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+    monkeypatch.setenv(CACHE_ENV, str(link))
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+
+    path = checkout(source)
+
+    root = checkout_dir(source).resolve()
+    assert root.is_relative_to(real_cache)
+    assert path == (root / "skills").resolve()
+    assert remote._inside(source, checkout_dir(source)) == (root / "skills").resolve()
+
+    whole = checkout(git_source(repo))
+
+    assert whole == root
+    assert remote._inside(git_source(repo), checkout_dir(git_source(repo))) == root
+
+    target = sync_one(repo, tmp_path)
+    config = load_config(tmp_path / "skill-bridge.yaml")
+    assert watch_roots(config.get_profile(None)) == [(root / "skills").resolve()]
+
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+    checkout(source, refresh=True, failures=failures)
+    assert failures[0].path == root
+
+    copy = target / "code-review"
+    lose_the_checkout(tmp_path, repo)
+    assert pending_fetch(copy) == root
 
 
 def test_a_local_permission_error_does_not_get_the_credentials_hint(monkeypatch):

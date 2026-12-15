@@ -2729,7 +2729,7 @@ def watch_cmd(
 
     for location in git_sources(prof):
         assert location.git is not None
-        dest = checkout_dir(location.git)
+        dest = checkout_dir(location.git).resolve()
         if (dest / ".git").is_dir():
             console.print(
                 f"[dim]Using checkout[/dim] {escape(location.git.label)}: "
