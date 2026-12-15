@@ -666,6 +666,13 @@ def _refresh(git: GitSource, dest: Path) -> None:
 
 
 def _inside(git: GitSource, dest: Path) -> Path:
+    """The folder a git source reads, which must stay inside the checkout.
+
+    A repository can store a folder as a symbolic link, and a link that
+    resolves outside the checkout would make a profile read a directory it
+    never named. `_subdir_path` refuses `..` and absolute paths; this refuses
+    the same escape through a link at read time.
+    """
     if not git.subdir:
         return dest
     path = dest / git.subdir
@@ -673,6 +680,13 @@ def _inside(git: GitSource, dest: Path) -> Path:
         raise RemoteError(
             f"{git.label} has no directory '{git.subdir}' in the checkout at {dest}"
         )
+    try:
+        path.resolve(strict=True).relative_to(dest.resolve(strict=True))
+    except (OSError, ValueError):
+        raise RemoteError(
+            f"{git.label} directory '{git.subdir}' resolves outside the checkout "
+            f"at {dest}"
+        ) from None
     return path
 
 

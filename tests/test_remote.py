@@ -208,6 +208,41 @@ def test_a_source_needs_a_repository():
 # --- checking a repository out ---------------------------------------------
 
 
+def test_a_subdir_symlink_cannot_read_outside_the_checkout(tmp_path):
+    secret = tmp_path / "outside" / "code-review"
+    secret.mkdir(parents=True)
+    (secret / "SKILL.md").write_text(SKILL.format(body="Secret."), encoding="utf-8")
+    repo = tmp_path / "skills-repo"
+    repo.mkdir()
+    try:
+        (repo / "escape").symlink_to(secret.parent)
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+    (repo / "README.md").write_text("# skills\n", encoding="utf-8")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "add a linked folder")
+
+    with pytest.raises(RemoteError, match="outside the checkout") as caught:
+        checkout(git_source(repo, subdir="escape"))
+
+    assert "escape" in str(caught.value)
+
+
+def test_a_subdir_symlink_inside_the_checkout_still_works(tmp_path):
+    repo = make_repo(tmp_path)
+    try:
+        (repo / "alias").symlink_to("skills")
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "alias the skills folder")
+
+    path = checkout(git_source(repo, subdir="alias"))
+
+    assert "Read the diff." in read_skill(path)
+
+
 def test_a_repository_is_checked_out_into_the_cache(tmp_path):
     repo = make_repo(tmp_path)
     source = git_source(repo, subdir="skills")

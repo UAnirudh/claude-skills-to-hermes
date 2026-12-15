@@ -285,6 +285,11 @@ without rewriting each other's files; changing a profile's `ref:` (or removing
 it, which reads the default branch) checks that ref out separately instead of
 reusing what another one left behind.
 
+`path:` must name a folder inside the checkout: a `..` or absolute path is
+refused when the profile is read, and so is a folder whose symbolic link
+resolves outside the checkout, so a repository cannot make a run read a
+directory the profile never named.
+
 Each copy records the repository, ref, folder and the commit it was converted
 from (the commit the checkout was at, not the ref name, which moves). When the
 checkout is not on the machine — a fresh CI runner, or a cache that was cleared
