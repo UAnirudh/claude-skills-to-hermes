@@ -112,6 +112,19 @@ def test_adopt_refuses_two_skills_of_one_name_in_one_tree(home):
     assert not (global_skill_root(AgentFormat.HERMES) / "same-skill").exists()
 
 
+def test_adopt_reports_an_unreadable_source_and_exits_1(home):
+    skill = write_skill(global_skill_root(AgentFormat.CLAUDE_CODE), "broken")
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    result = CliRunner().invoke(main, ["adopt", "--to", "hermes"])
+
+    assert result.exit_code == 1, result.output
+    assert "error=1" in " ".join(result.output.split())
+    assert not (global_skill_root(AgentFormat.HERMES) / "broken").exists()
+
+
 def test_cli_adopt_keeps_brackets_in_a_source_path(tmp_path, monkeypatch):
     """A skip reason quotes the harness path it already imported from."""
     home = tmp_path / "home [old]"

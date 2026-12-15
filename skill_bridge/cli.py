@@ -15,7 +15,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from skill_bridge import checks
-from skill_bridge.adopt import AdoptReport, run_adopt
+from skill_bridge.adopt import ACTION_ERROR, AdoptReport, run_adopt
 from skill_bridge.agent_paths import (
     detect_installed_agents,
     global_skill_root,
@@ -853,6 +853,7 @@ def install_cmd(
         console.print("\nNext: skill-bridge sync")
         return
 
+    failed = False
     for target, target_root, write_scope in roots:
         if len(roots) > 1:
             console.print(f"\n[bold]Harness:[/bold] {target.value}")
@@ -874,6 +875,10 @@ def install_cmd(
         if report.clashes:
             _print_refusals(DuplicateDestinationsError(report.clashes))
             raise SystemExit(1)
+        if report.count(ACTION_ERROR):
+            failed = True
+    if failed:
+        raise SystemExit(1)
     if not dry_run:
         console.print(
             "\nKeep it current: [cyan]skill-bridge sync[/cyan] or [cyan]skill-bridge watch[/cyan]"
@@ -1491,6 +1496,9 @@ def adopt_cmd(
     _print_adopt(report, dry_run=dry_run)
     if report.clashes:
         _print_refusals(DuplicateDestinationsError(report.clashes))
+        raise SystemExit(1)
+    if report.count(ACTION_ERROR):
+        # A skill that could not be read must not let CI pass on adopt.
         raise SystemExit(1)
 
 

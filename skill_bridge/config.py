@@ -341,12 +341,18 @@ def _portable_path(path: Path, base: Path | None) -> str:
 
     A committed config has to mean the same thing in a fresh clone, and an
     absolute path does not: it names the checkout that generated the file.
+    A path outside the config's directory stays absolute: writing it as
+    ``../../home/...`` made a config copied to another depth point somewhere
+    else, which is not what a home directory or custom target means.
     """
     if base is not None:
         try:
-            return Path(os.path.relpath(path, base)).as_posix()
+            relative = Path(os.path.relpath(path, base))
         except ValueError:  # different drives on Windows
             pass
+        else:
+            if not relative.parts or relative.parts[0] != "..":
+                return relative.as_posix()
     return str(path)
 
 

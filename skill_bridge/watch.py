@@ -11,7 +11,9 @@ from pathlib import Path
 import yaml
 
 from skill_bridge.config import SkillLocation, SyncProfile, load_config
+from skill_bridge.converter import STAGING_PREFIX
 from skill_bridge.models import ConversionResult
+from skill_bridge.provenance import is_bridge_generated
 from skill_bridge.prune import RemovalItem, apply_removals, plan_removals
 from skill_bridge.sync import (
     merge_written,
@@ -399,6 +401,14 @@ class SkillWatchHandler:
             root = getattr(result, "output_dir", None)
             if root is None or not Path(root).is_dir():
                 continue
+            # The directory itself too: `_swap_into_place` moves the old copy
+            # aside and the new one in, so replacing a copy looks like a
+            # directory deletion to a watcher. The copy is back right after,
+            # and its fingerprint says the replacement is our own write.
+            real_root = os.path.realpath(root)
+            fingerprint = _fingerprint(real_root)
+            if fingerprint is not None:
+                written[real_root] = fingerprint
             for path in Path(root).rglob("*"):
                 if not path.is_file():
                     continue
@@ -485,6 +495,30 @@ def _sources_exist(profile: SyncProfile) -> bool:
     return any(location.path.is_dir() for location in locations)
 
 
+def _inside_staging(path: str) -> bool:
+    """True when ``path`` sits in a conversion's staging holder."""
+    if not path:
+        return False
+    return any(part.startswith(STAGING_PREFIX) for part in Path(path).parts[:-1])
+
+
+def _own_directory_change(handler: SkillWatchHandler, src: str, moved_to: str) -> bool:
+    """True when a directory removal is this watcher's own copy being replaced.
+
+    `_swap_into_place` renames the old copy aside and the new one into place,
+    so refreshing a watched target looks like a directory deletion followed by
+    a creation. The copy is back by the time the event is handled, carries the
+    provenance marker, and on some platforms the event is the staging rename
+    itself. None of that is a skill a person deleted.
+    """
+    if _inside_staging(src) or _inside_staging(moved_to):
+        return True
+    if handler.is_own_write(src):
+        return True
+    path = Path(src)
+    return path.is_dir() and is_bridge_generated(path)
+
+
 def dispatch_event(handler: SkillWatchHandler, roots: _RootWatcher, event) -> None:
     """Route one watchdog event: forget dead roots, prune and sync a removal.
 
@@ -501,6 +535,8 @@ def dispatch_event(handler: SkillWatchHandler, roots: _RootWatcher, event) -> No
             # and nothing from there is reported again. Forget it now, so the
             # next rescan re-arms it if the directory comes back.
             roots.forget(src)
+            if _own_directory_change(handler, src, moved_to):
+                return
             handler.trigger(
                 Path(src).name,
                 changed_paths=[src, moved_to] if moved_to else [src],

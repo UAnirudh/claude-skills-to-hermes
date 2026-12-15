@@ -196,6 +196,28 @@ def test_config_file_records_scopes(project):
     )
 
 
+def test_a_path_outside_the_config_directory_stays_absolute(project, tmp_path):
+    """A home or custom target must not be saved as `../../home/...`.
+
+    A relative path from outside the config's directory points somewhere else
+    as soon as the config is copied or cloned at another depth.
+    """
+    global_target = global_skill_root(AgentFormat.HERMES)
+    path = save_config(
+        auto_import_config(AgentFormat.HERMES), project / "skill-bridge.yaml"
+    )
+    text = Path(path).read_text(encoding="utf-8")
+
+    assert f"path: {global_target}" in text
+
+    moved = tmp_path / "deep" / "clone"
+    moved.mkdir(parents=True)
+    shutil.copy(path, moved / "skill-bridge.yaml")
+    loaded = load_config(moved / "skill-bridge.yaml")
+
+    assert loaded.get_profile(None).targets[0].path == global_target
+
+
 def test_a_saved_config_survives_a_clone(project, tmp_path):
     save_config(
         auto_import_config(AgentFormat.HERMES, scope="project"),

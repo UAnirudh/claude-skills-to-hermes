@@ -18,6 +18,7 @@ from skill_bridge.config import (
     auto_import_config,
     load_config,
 )
+from skill_bridge.converter import STAGING_PREFIX
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import write_marker
 from skill_bridge.sync import sync_profile
@@ -632,10 +633,11 @@ def test_a_source_root_that_is_recreated_is_watched_again(home, monkeypatch):
 
 
 class FakeEvent:
-    def __init__(self, event_type, src_path, is_directory=False):
+    def __init__(self, event_type, src_path, is_directory=False, dest_path=""):
         self.event_type = event_type
         self.src_path = src_path
         self.is_directory = is_directory
+        self.dest_path = dest_path
 
 
 def test_reading_a_source_file_is_not_a_change():
@@ -987,6 +989,62 @@ def test_sync_own_writes_do_not_retrigger_the_watch(home):
         written.read_text(encoding="utf-8") + "\n## Edited\n", encoding="utf-8"
     )
     assert handler.should_react(FakeEvent("modified", str(written)))
+
+
+def test_replacing_a_watched_copy_does_not_retrigger_the_watch(home):
+    """An atomic swap looks like a directory deletion to a watcher.
+
+    `install --all` profiles watch their own targets, and every refresh swaps
+    the target copy. Without ignoring that swap, one edit triggered a sync,
+    whose own directory event triggered the next one, forever.
+    """
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    hermes = global_skill_root(AgentFormat.HERMES)
+    write_skill(claude, "fan-out")
+    hermes.mkdir(parents=True, exist_ok=True)
+    profile = auto_import_config(
+        [AgentFormat.CLAUDE_CODE, AgentFormat.HERMES]
+    ).get_profile(None)
+    synced: list[tuple] = []
+    handler = watch.SkillWatchHandler(
+        profile, debounce_seconds=0, on_sync=lambda *args: synced.append(args)
+    )
+    roots = watch._RootWatcher(FakeObserver(), object(), profile)
+    roots.refresh()
+    handler.trigger("startup", force=True)
+    assert len(synced) == 1
+
+    handler.trigger("edit", force=True, changed_paths=[claude / "fan-out" / "SKILL.md"])
+    assert len(synced) == 2
+    copy = hermes / "fan-out"
+    assert copy.is_dir()
+
+    # The copy is back by the time the event is handled, so this is the swap.
+    watch.dispatch_event(
+        handler, roots, FakeEvent("deleted", str(copy), is_directory=True)
+    )
+    assert len(synced) == 2
+
+    # A staging rename is the swap too, even when its source is reported.
+    holder = hermes.parent / f"{STAGING_PREFIX}abc"
+    watch.dispatch_event(
+        handler,
+        roots,
+        FakeEvent(
+            "moved",
+            str(holder / "fan-out"),
+            is_directory=True,
+            dest_path=str(copy),
+        ),
+    )
+    assert len(synced) == 2
+
+    # A real deletion leaves the directory gone, so it still triggers.
+    shutil.rmtree(copy)
+    watch.dispatch_event(
+        handler, roots, FakeEvent("deleted", str(copy), is_directory=True)
+    )
+    assert len(synced) == 3
 
 
 def test_edit_in_any_watched_harness_fans_out_from_that_harness(home):

@@ -132,10 +132,12 @@ Run `skill-bridge init` to generate `skill-bridge.yaml`, or copy the example:
 cp skill-bridge.yaml.example skill-bridge.yaml
 ```
 
-Paths inside the file are written **relative to the file** for project scope
-(`path: .hermes/skills`), and a relative path is read the same way, so a
-config committed to a repository means the same directory after a clone. An
-absolute path (a home directory, a custom `--to-path`) keeps working as before.
+Paths inside the file are written **relative to the file** when they sit under
+its directory for project scope (`path: .hermes/skills`), and a relative path
+is read the same way, so a config committed to a repository means the same
+directory after a clone. A path outside that directory (a home directory, a
+custom `--to-path`) is written and read as an absolute path, so copying or
+cloning the config at another depth still points at the same place.
 
 Example profiles:
 
@@ -625,8 +627,9 @@ converted, which a run needs `--force` to replace. `reverse --dry-run` and
 a real run would refuse is named before anything is written.
 
 A skill whose `SKILL.md` cannot be read is reported by name, never as a
-traceback: `validate` lists it as a finding, `convert` skips it and exits 1, and
-`sync` skips it with a warning while the other skills still sync.
+traceback: `validate` lists it as a finding, `convert` skips it and exits 1,
+`adopt` and `install` mark it as an error and exit 1, and `sync` skips it with a
+warning while the other skills still sync.
 
 A run replaces a copy already there only when Skill Bridge wrote it itself and
 nobody edited it since — a refresh. A hand-written skill, or a copy whose
