@@ -229,6 +229,15 @@ copy.
 profile's own lock. A profile that fails is reported and the rest still run;
 exit code 1 says at least one did.
 
+`sync --json` writes one JSON document to stdout instead of lines, for CI:
+`report-version`, `profile`, `dry-run`, `conversions` (skill, target, source,
+output, action `synced`/`would-write`/`skipped`, replaced copy, warnings),
+`refresh-failures` (source, error, checkout, and the full sentence), `prune`
+with `--prune` (`planned` and `removed` copies), and `summary` counts. With
+`--all-profiles` the document holds one entry per profile under `profiles`,
+and `failed-profiles` names the ones that failed. Errors go to stderr, so
+stdout is either one valid document or empty.
+
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those
 copies using the `.skill-bridge.json` marker to prove where each one came
@@ -576,7 +585,7 @@ skill-bridge validate <path> [--harness <fmt> [--fail-on-lossy]] [--json [--sche
 skill-bridge lint <path> [--harness <fmt>] [--matrix] [--json [--schema]]
 skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--force]
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--dry-run] [--force]
-skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]
+skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--offline] [--refresh-failure warn|fail] [--lock-timeout S] [--json]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]   # check out the profile's git sources
 skill-bridge cache list   # cached conversions and git checkouts, with size
 skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts are kept

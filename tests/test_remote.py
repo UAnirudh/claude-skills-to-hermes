@@ -9,6 +9,7 @@ the refresh, the failure messages and the whole sync that reads them.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -1384,6 +1385,25 @@ def test_a_collected_refresh_failure_is_reported_by_the_caller(tmp_path):
     assert len(failures) == 1
     assert "Using the checkout" in failures[0].describe()
     assert "skills-repo" in failures[0].describe()
+
+
+def test_sync_json_reports_a_refresh_failure(tmp_path):
+    repo = make_repo(tmp_path)
+    sync_one(repo, tmp_path)
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main, ["sync", "-c", str(tmp_path / "skill-bridge.yaml"), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.output)
+    assert len(doc["refresh-failures"]) == 1
+    failure = doc["refresh-failures"][0]
+    assert str(repo) in failure["source"]
+    assert "Could not refresh" in failure["detail"]
+    assert failure["checkout"]
+    assert doc["summary"]["refresh-failures"] == 1
 
 
 def test_a_refresh_failure_names_the_commit_and_age_of_the_checkout(tmp_path):

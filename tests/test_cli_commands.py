@@ -10,6 +10,7 @@ one of those messages is caught.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -735,6 +736,127 @@ def test_watch_reports_a_watcher_that_cannot_start(tmp_path, home, monkeypatch):
 
     assert result.exit_code == 1
     assert "watchdog" in result.output
+
+
+def test_sync_json_reports_conversions_without_other_lines(tmp_path, home):
+    source = tmp_path / "src"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, tmp_path / "tgt")
+
+    result = run("sync", "--config", str(config), "--json")
+
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.output)
+    assert doc["report-version"] == 1
+    assert doc["profile"] == "test"
+    assert doc["dry-run"] is False
+    assert doc["prune"] is None
+    assert doc["refresh-failures"] == []
+    assert doc["summary"] == {
+        "conversions": 1,
+        "skipped": 0,
+        "refresh-failures": 0,
+        "pruned": 0,
+    }
+    (conversion,) = doc["conversions"]
+    assert conversion["skill"] == "demo"
+    assert conversion["target"] == "hermes"
+    assert conversion["action"] == "synced"
+    assert conversion["output"] == str(tmp_path / "tgt" / "demo")
+    assert conversion["replaced"] is None
+    # The warnings a human run prints travel in the document too.
+    assert any("When to Use" in warning for warning in conversion["warnings"])
+
+
+def test_sync_json_dry_run_reports_would_write_and_writes_nothing(tmp_path, home):
+    source = tmp_path / "src"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, tmp_path / "tgt")
+
+    result = run("sync", "--config", str(config), "--dry-run", "--json")
+
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.output)
+    assert doc["dry-run"] is True
+    assert doc["conversions"][0]["action"] == "would-write"
+    assert not (tmp_path / "tgt" / "demo").exists()
+
+
+def test_sync_json_prune_reports_planned_and_removed_copies(tmp_path, home):
+    source = tmp_path / "src"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, tmp_path / "tgt")
+    run("sync", "--config", str(config))
+    (source / "demo" / "SKILL.md").unlink()
+    (source / "demo").rmdir()
+
+    dry = run("sync", "--config", str(config), "--prune", "--dry-run", "--json")
+
+    assert dry.exit_code == 0, dry.output
+    doc = json.loads(dry.output)
+    assert doc["prune"]["dry-run"] is True
+    assert [item["skill"] for item in doc["prune"]["planned"]] == ["demo"]
+    assert doc["prune"]["removed"] == []
+    assert doc["summary"]["pruned"] == 0
+    assert doc["warnings"]
+    assert (tmp_path / "tgt" / "demo" / "SKILL.md").is_file()
+
+    real = run("sync", "--config", str(config), "--prune", "--json")
+
+    assert real.exit_code == 0, real.output
+    doc = json.loads(real.output)
+    assert [item["skill"] for item in doc["prune"]["removed"]] == ["demo"]
+    assert doc["prune"]["removed"][0]["target"] == "hermes"
+    assert doc["summary"]["pruned"] == 1
+    assert not (tmp_path / "tgt" / "demo").exists()
+
+
+def test_sync_json_all_profiles_is_one_document(tmp_path, home):
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    write_skill(one, "from-one")
+    write_skill(two, "from-two")
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "one",
+                "profiles": {
+                    "one": {
+                        "sources": [{"format": "generic", "path": str(one)}],
+                        "targets": [{"format": "hermes", "path": str(tmp_path / "t1")}],
+                    },
+                    "two": {
+                        "sources": [{"format": "generic", "path": str(two)}],
+                        "targets": [{"format": "hermes", "path": str(tmp_path / "t2")}],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = run("sync", "--config", str(config), "--all-profiles", "--json")
+
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.output)
+    assert doc["report-version"] == 1
+    assert [item["profile"] for item in doc["profiles"]] == ["one", "two"]
+    assert [item["conversions"][0]["skill"] for item in doc["profiles"]] == [
+        "from-one",
+        "from-two",
+    ]
+    assert "Profile:" not in result.output
+
+
+def test_sync_json_prints_no_document_when_the_run_fails(tmp_path, home):
+    config = write_config(tmp_path, tmp_path / "missing", tmp_path / "tgt")
+
+    result = run("sync", "--config", str(config), "--json")
+
+    assert result.exit_code == 1
+    assert not result.output.lstrip().startswith("{")
+    assert "Traceback" not in result.output
 
 
 def test_batch_all_agents_plans_every_format(tmp_path, home):

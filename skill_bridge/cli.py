@@ -2217,6 +2217,12 @@ def reverse_cmd(
     show_default=True,
     help="Seconds to wait for another run holding the profile or checkout lock",
 )
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Machine-readable output for CI",
+)
 @click.pass_context
 def sync_cmd(
     ctx: click.Context,
@@ -2232,8 +2238,15 @@ def sync_cmd(
     merge: bool,
     all_profiles: bool,
     lock_timeout: float,
+    as_json: bool,
 ) -> None:
-    """Sync skills using skill-bridge.yaml profile (sources -> all targets)."""
+    """Sync skills using skill-bridge.yaml profile (sources -> all targets).
+
+    `--json` writes one document to stdout instead of lines: each conversion,
+    each refresh failure and, with `--prune`, the planned and removed copies.
+    With `--all-profiles` the document holds one entry per profile under
+    `profiles`. Errors go to stderr so stdout stays valid JSON.
+    """
     if prefer and newest:
         raise click.UsageError("Use --prefer <harness> or --newest, not both")
     if merge and (prefer or newest):
@@ -2245,17 +2258,16 @@ def sync_cmd(
             raise click.UsageError("Use --profile NAME or --all-profiles, not both")
         try:
             names = list(load_config(config).profiles)
-        except FileNotFoundError as exc:
-            console.print(f"[red]{escape(str(exc))}[/red]")
-            raise SystemExit(1) from exc
+        except (FileNotFoundError, ValueError) as exc:
+            _sync_error(str(exc), as_json)
         if not names:
-            console.print("[red]No profiles in the config to sync[/red]")
-            raise SystemExit(1)
+            _sync_error("No profiles in the config to sync", as_json)
         failed = False
+        documents: list[dict[str, object]] = []
+        failed_profiles: list[str] = []
         for name in names:
             try:
-                ctx.invoke(
-                    sync_cmd,
+                document = _sync_one(
                     profile=name,
                     config=config,
                     skill_name=skill_name,
@@ -2267,37 +2279,117 @@ def sync_cmd(
                     newest=newest,
                     merge=merge,
                     lock_timeout=lock_timeout,
+                    as_json=as_json,
                 )
+                documents.append(document)
             except SystemExit as exc:
                 # One profile failing must not leave the rest unsynced, but it
                 # still has to reach the exit code.
                 failed = failed or bool(exc.code)
+                if exc.code:
+                    failed_profiles.append(name)
+        if as_json:
+            payload: dict[str, object] = {
+                "report-version": 1,
+                "profiles": documents,
+            }
+            if failed_profiles:
+                payload["failed-profiles"] = failed_profiles
+            click.echo(json.dumps(payload, indent=2))
         if failed:
             raise SystemExit(1)
         return
 
+    document = _sync_one(
+        profile=profile,
+        config=config,
+        skill_name=skill_name,
+        prune=prune,
+        dry_run=dry_run,
+        offline=offline,
+        refresh_failure=refresh_failure,
+        prefer=prefer,
+        newest=newest,
+        merge=merge,
+        lock_timeout=lock_timeout,
+        as_json=as_json,
+    )
+    if as_json:
+        click.echo(json.dumps(document, indent=2))
+
+
+def _sync_error(message: str, as_json: bool) -> None:
+    """Report a sync error on stderr when stdout is a JSON document."""
+    if as_json:
+        click.echo(message, err=True)
+    else:
+        console.print(f"[red]{escape(message)}[/red]")
+    raise SystemExit(1)
+
+
+def _sync_result_dict(result, *, dry_run: bool) -> dict[str, object]:
+    """One conversion as `sync --json` reports it."""
+    if result.skipped:
+        action = "skipped"
+    else:
+        action = "would-write" if dry_run else "synced"
+    return {
+        "skill": result.skill_name,
+        "target": result.target_format.value,
+        "source": str(result.source),
+        "output": None if result.skipped else str(result.output_dir),
+        "action": action,
+        "replaced": result.replaced,
+        "warnings": list(result.warnings),
+    }
+
+
+def _removal_dict(item) -> dict[str, str]:
+    """One pruned (or would-be pruned) copy as `sync --json` reports it."""
+    return {
+        "skill": item.skill_name,
+        "target": item.target_format.value,
+        "path": str(item.skill_dir),
+        "reason": item.reason,
+    }
+
+
+def _sync_one(
+    *,
+    profile: str | None,
+    config: Path | None,
+    skill_name: str | None,
+    prune: bool,
+    dry_run: bool,
+    offline: bool,
+    refresh_failure: str | None,
+    prefer: str | None,
+    newest: bool,
+    merge: bool,
+    lock_timeout: float,
+    as_json: bool,
+) -> dict[str, object]:
+    """Sync one profile, print its report unless --json, and return the document."""
     try:
         cfg = load_config(config)
         prof = cfg.get_profile(profile)
     except KeyError as exc:
-        message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{escape(message)}[/red]")
-        raise SystemExit(1) from exc
+        _sync_error(str(exc.args[0]) if exc.args else str(exc), as_json)
     except (FileNotFoundError, ValueError) as exc:
         # ValueError is the config itself: a key with a value it cannot use is
         # one line to fix, not a traceback through the loader.
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise SystemExit(1) from exc
+        _sync_error(str(exc), as_json)
 
-    if prof.auto_sources:
-        source_label = "auto (every other detected harness)"
-    else:
-        locs = prof.sources or ([prof.source] if prof.source else [])
-        source_label = ", ".join(loc.describe() for loc in locs)
-    console.print(
-        f"[bold]Profile:[/bold] {escape(prof.name)}  "
-        f"[bold]sources:[/bold] {escape(source_label)}"
-    )
+    if not as_json:
+        if prof.auto_sources:
+            source_label = "auto (every other detected harness)"
+        else:
+            locs = prof.sources or ([prof.source] if prof.source else [])
+            source_label = ", ".join(loc.describe() for loc in locs)
+        console.print(
+            f"[bold]Profile:[/bold] {escape(prof.name)}  "
+            f"[bold]sources:[/bold] {escape(source_label)}"
+        )
 
     pick = None
     if prefer:
@@ -2309,7 +2401,8 @@ def sync_cmd(
     # A refresh that fails keeps its checkout; collecting it here is what makes
     # that visible, instead of a warning from deeper down that CI never reads.
     failures: list[RefreshFailure] = []
-    if dry_run:
+    warning: str | None = None
+    if dry_run and not as_json:
         console.print("[dim]Dry run: nothing is written to any harness.[/dim]")
     try:
         results = run_sync(
@@ -2325,50 +2418,87 @@ def sync_cmd(
             lock_wait=lock_timeout,
         )
     except DuplicateDestinationsError as exc:
+        if as_json:
+            _sync_error(str(exc), as_json)
         _print_refusals(exc)
         raise SystemExit(1) from exc
     except (FileNotFoundError, RemoteError) as exc:
         if not prune or isinstance(exc, RemoteError):
-            console.print(f"[red]{escape(str(exc))}[/red]")
-            raise SystemExit(1) from exc
+            _sync_error(str(exc), as_json)
         # Nothing left to import is exactly when pruning matters most.
-        console.print(f"{WARN} {escape(str(exc))}")
-    _print_results(results, dry_run=dry_run)
-    for failure in failures:
-        console.print(f"{WARN} {escape(failure.describe())}")
+        warning = str(exc)
+        if not as_json:
+            console.print(f"{WARN} {escape(warning)}")
+    if not as_json:
+        _print_results(results, dry_run=dry_run)
+        for failure in failures:
+            console.print(f"{WARN} {escape(failure.describe())}")
+        skipped = sum(1 for result in results if result.skipped)
+        verb = "Would write" if dry_run else "Synced"
+        summary = f"[bold]{verb} {len(results) - skipped} conversion(s)[/bold]"
+        if skipped:
+            summary += f" [dim]({skipped} skipped)[/dim]"
+        console.print(f"\n{summary}")
+
+    outcome = None
+    if prune:
+        try:
+            outcome = run_prune(
+                profile_name=profile,
+                config_path=config,
+                skill_name=skill_name,
+                dry_run=dry_run,
+                lock_wait=lock_timeout,
+            )
+        except KeyError as exc:
+            _sync_error(str(exc.args[0]) if exc.args else str(exc), as_json)
+        except FileNotFoundError as exc:
+            _sync_error(str(exc), as_json)
+        if not as_json:
+            _print_removals(
+                outcome.plan,
+                outcome.removed,
+                dry_run=dry_run,
+                action="prune",
+                dry_run_action="would prune",
+            )
+
     skipped = sum(1 for result in results if result.skipped)
-    verb = "Would write" if dry_run else "Synced"
-    summary = f"[bold]{verb} {len(results) - skipped} conversion(s)[/bold]"
-    if skipped:
-        summary += f" [dim]({skipped} skipped)[/dim]"
-    console.print(f"\n{summary}")
-
-    if not prune:
-        return
-
-    try:
-        outcome = run_prune(
-            profile_name=profile,
-            config_path=config,
-            skill_name=skill_name,
-            dry_run=dry_run,
-            lock_wait=lock_timeout,
-        )
-    except KeyError as exc:
-        message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{escape(message)}[/red]")
-        raise SystemExit(1) from exc
-    except FileNotFoundError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise SystemExit(1) from exc
-
-    _print_removals(
-        outcome.plan,
-        outcome.removed,
-        dry_run=dry_run,
-        action="prune",
-        dry_run_action="would prune",
-    )
+    document: dict[str, object] = {
+        "report-version": 1,
+        "profile": prof.name,
+        "dry-run": dry_run,
+        "conversions": [
+            _sync_result_dict(result, dry_run=dry_run) for result in results
+        ],
+        "refresh-failures": [
+            {
+                "source": failure.git.label,
+                "error": str(failure.error),
+                "checkout": str(failure.path),
+                "detail": failure.describe(),
+            }
+            for failure in failures
+        ],
+        "prune": (
+            {
+                "dry-run": dry_run,
+                "planned": [_removal_dict(item) for item in outcome.plan.items],
+                "removed": [_removal_dict(item) for item in outcome.removed],
+            }
+            if outcome is not None
+            else None
+        ),
+        "summary": {
+            "conversions": len(results) - skipped,
+            "skipped": skipped,
+            "refresh-failures": len(failures),
+            "pruned": len(outcome.removed) if outcome is not None else 0,
+        },
+    }
+    if warning is not None:
+        document["warnings"] = [warning]
+    return document
 
 
 @main.command("fetch")
