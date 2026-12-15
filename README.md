@@ -391,6 +391,13 @@ of converted output, rather than a count of entries: a profile with hundreds of
 copies keeps them all instead of evicting what the pass just converted and
 converting it again next run. A missing or damaged entry is only a miss — the
 check converts, as it would without a cache, and reports the same thing.
+`skill-bridge cache list` shows the cached conversions (target, size, and
+whether the running code can still use the entry) and the git checkouts kept
+beside them. `skill-bridge cache prune` deletes entries the running code can
+no longer read (written by another code digest, or damaged) and sweeps old
+temporary folders; `--all` deletes every conversion entry, and `--dry-run`
+lists what would go. Git checkouts are sources, not derived output, so
+`cache prune` never deletes one.
 
 A copy whose marker records an older skill-bridge than the one running is
 `outdated`: a converter fix since then has not reached it. Its contents can
@@ -557,6 +564,8 @@ skill-bridge convert <path> --to <format> [--to ...] [-o output] [--dry-run] [--
 skill-bridge reverse --from <fmt> --to <fmt> [--scope global|project] [--dry-run] [--force]
 skill-bridge sync [--profile NAME | --all-profiles] [--skill NAME] [--prune] [--dry-run] [--merge | --newest | --prefer <harness>] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]
 skill-bridge fetch [--profile NAME] [-c PATH] [--refresh] [--offline] [--refresh-failure warn|fail] [--lock-timeout S]   # check out the profile's git sources
+skill-bridge cache list   # cached conversions and git checkouts, with size
+skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts are kept
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]

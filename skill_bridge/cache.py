@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -259,6 +260,119 @@ def _sweep(root: Path) -> None:
         except OSError:
             continue
         shutil.rmtree(path, ignore_errors=True)
+
+
+@dataclass(frozen=True)
+class CachedConversion:
+    """One stored conversion entry, as `cache list` and `cache prune` see it."""
+
+    path: Path
+    key: str
+    target: str | None
+    bytes: int
+    #: True when the running code can read this entry back.
+    current: bool
+
+
+@dataclass(frozen=True)
+class CachedCheckout:
+    """One git checkout in the cache: a source, not derived output."""
+
+    path: Path
+    bytes: int
+    origin: str | None
+
+
+def _entry_is_current(entry: Path, manifest: dict[str, object] | None) -> bool:
+    """Whether an entry is one the running code can actually read back.
+
+    A manifest that is missing or damaged, or one written by another code
+    digest, is a key no lookup will ever ask for again. The digest is what the
+    entry was stored under, not the version number beside it.
+    """
+    if manifest is None:
+        manifest = _read_manifest(entry)
+    if manifest is None or manifest.get("key") != entry.name:
+        return False
+    code = code_digest()
+    return bool(code) and manifest.get("code") == code
+
+
+def conversions() -> list[CachedConversion]:
+    """Every complete conversion entry in the cache, with size and state."""
+    rows: list[CachedConversion] = []
+    for entry in sorted(_entries(cache_root())):
+        manifest = _read_manifest(entry)
+        target = manifest.get("target") if manifest is not None else None
+        rows.append(
+            CachedConversion(
+                path=entry,
+                key=entry.name,
+                target=target if isinstance(target, str) else None,
+                bytes=_size(entry),
+                current=_entry_is_current(entry, manifest),
+            )
+        )
+    return rows
+
+
+def _origin_url(checkout: Path) -> str | None:
+    """The origin URL a checkout was cloned from, read from its own config."""
+    try:
+        text = (checkout / ".git" / "config").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        return None
+    in_origin = False
+    url: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_origin = stripped == '[remote "origin"]'
+        elif in_origin and stripped.startswith("url = "):
+            url = stripped[len("url = ") :].strip()
+    return url or None
+
+
+def checkouts() -> list[CachedCheckout]:
+    """The git checkouts the cache holds: the sources of git profiles."""
+    root = cache_root() / GIT_DIR
+    try:
+        candidates = sorted(root.iterdir())
+    except OSError:
+        return []
+    rows: list[CachedCheckout] = []
+    for path in candidates:
+        if not path.is_dir() or not (path / ".git").is_dir():
+            continue
+        rows.append(
+            CachedCheckout(path=path, bytes=_tree_size(path), origin=_origin_url(path))
+        )
+    return rows
+
+
+def prune(
+    *, all_entries: bool = False, dry_run: bool = False
+) -> tuple[list[CachedConversion], int]:
+    """Delete stale conversion entries, or every one with ``all_entries``.
+
+    Stale means the running code cannot read the entry back: its manifest is
+    missing or damaged, or it was written by another code digest and no key
+    will ever reach it. A git checkout under ``git/`` is a source, not derived
+    output, so it is never deleted here. A temporary directory a killed run
+    left an hour ago is swept too. Returns the entries (planned ones for a dry
+    run) and the bytes they hold.
+    """
+    root = cache_root()
+    doomed = [row for row in conversions() if all_entries or not row.current]
+    freed = sum(row.bytes for row in doomed)
+    if dry_run:
+        return doomed, freed
+    for row in doomed:
+        shutil.rmtree(row.path, ignore_errors=True)
+    _sweep(root)
+    return doomed, freed
 
 
 def _tree_size(path: Path) -> int:

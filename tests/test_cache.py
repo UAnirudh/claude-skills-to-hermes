@@ -19,8 +19,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 
 from skill_bridge import cache
+from skill_bridge.cli import main
 from skill_bridge.models import AgentFormat
 
 TARGET = AgentFormat.HERMES
@@ -282,6 +284,141 @@ def test_the_size_is_the_recorded_bytes_or_the_tree(tmp_path):
     manifest = plain / cache.MANIFEST
     manifest.write_text(json.dumps({"bytes": "lots"}), encoding="utf-8")
     assert cache._size(plain) == len(b"# demo\n") + manifest.stat().st_size
+
+
+def _stale_entry(name: str = "0" * 64, *, target: str = "hermes") -> Path:
+    """An entry written by another code digest, which no lookup can reach."""
+    entry = cache.cache_root() / name
+    entry.mkdir(parents=True)
+    (entry / "SKILL.md").write_bytes(b"# old\n")
+    (entry / cache.MANIFEST).write_text(
+        json.dumps(
+            {
+                "key": name,
+                "source": "abc",
+                "target": target,
+                "bytes": len(b"# old\n"),
+                "code": "old-code",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return entry
+
+
+def test_cache_list_reports_a_stored_conversion():
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+
+    rows = cache.conversions()
+
+    assert len(rows) == 1
+    assert rows[0].target == "hermes"
+    assert rows[0].current is True
+    assert rows[0].bytes == len(b"# demo\n")
+
+
+def test_cache_list_marks_an_entry_from_another_code_digest_stale(monkeypatch):
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+    monkeypatch.setattr(cache, "code_digest", lambda: "new-code")
+
+    rows = cache.conversions()
+
+    assert rows[0].current is False
+
+
+def test_cache_list_reports_checkouts_with_their_origin():
+    checkout = cache.cache_root() / cache.GIT_DIR / "repo-1234"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".git" / "config").write_text(
+        '[remote "origin"]\n\turl = https://example.com/s.git\n', encoding="utf-8"
+    )
+    (checkout / "SKILL.md").write_bytes(b"# source\n")
+
+    rows = cache.checkouts()
+
+    assert [row.path for row in rows] == [checkout]
+    assert rows[0].origin == "https://example.com/s.git"
+    assert rows[0].bytes > 0
+
+
+def test_cache_prune_removes_only_stale_entries():
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+    stale = _stale_entry()
+
+    removed, freed = cache.prune()
+
+    assert [row.path for row in removed] == [stale]
+    assert freed == len(b"# old\n")
+    assert not stale.exists()
+    rows = cache.conversions()
+    assert len(rows) == 1 and rows[0].current
+
+
+def test_cache_prune_all_removes_conversions_and_keeps_checkouts():
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+    checkout = cache.cache_root() / cache.GIT_DIR / "repo-1234"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "SKILL.md").write_bytes(b"# source\n")
+
+    removed, _ = cache.prune(all_entries=True)
+
+    assert len(removed) == 1
+    assert cache.conversions() == []
+    assert (checkout / "SKILL.md").exists()
+
+
+def test_cache_prune_dry_run_deletes_nothing():
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+    stale = _stale_entry()
+
+    removed, freed = cache.prune(dry_run=True)
+
+    assert [row.path for row in removed] == [stale]
+    assert freed > 0
+    assert stale.exists()
+
+
+def test_cache_list_and_prune_commands_report_and_delete():
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+    stale = _stale_entry()
+
+    listed = CliRunner().invoke(main, ["cache", "list"])
+
+    assert listed.exit_code == 0, listed.output
+    assert "hermes" in listed.output
+    assert "current" in listed.output
+    assert "stale" in listed.output
+    assert "No git checkouts" in listed.output
+
+    dry = CliRunner().invoke(main, ["cache", "prune", "--dry-run"])
+
+    printed = " ".join(dry.output.split())
+    assert dry.exit_code == 0, dry.output
+    assert "would remove hermes" in printed
+    assert "Would remove 1 conversion(s)" in printed
+    assert stale.exists()
+
+    real = CliRunner().invoke(main, ["cache", "prune"])
+
+    printed = " ".join(real.output.split())
+    assert real.exit_code == 0, real.output
+    assert "Removed 1 conversion(s)" in printed
+    assert not stale.exists()
+    assert len(cache.conversions()) == 1
+
+
+def test_cache_prune_command_keeps_a_checkout_and_says_so():
+    cache.store("abc", TARGET, {"SKILL.md": b"# demo\n"})
+    checkout = cache.cache_root() / cache.GIT_DIR / "repo-1234"
+    (checkout / ".git").mkdir(parents=True)
+
+    result = CliRunner().invoke(main, ["cache", "prune", "--all"])
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Removed 1 conversion(s)" in printed
+    assert "Kept 1 git checkout(s)" in printed
+    assert (checkout / ".git").is_dir()
 
 
 def test_eviction_treats_a_vanished_entry_as_the_oldest(monkeypatch, tmp_path):

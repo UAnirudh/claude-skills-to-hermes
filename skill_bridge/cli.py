@@ -23,6 +23,10 @@ from skill_bridge.agent_paths import (
 )
 from skill_bridge.annotations import annotations as annotation_lines
 from skill_bridge.annotations import sarif as sarif_log
+from skill_bridge.cache import cache_root
+from skill_bridge.cache import checkouts as cached_checkouts
+from skill_bridge.cache import conversions as cached_conversions
+from skill_bridge.cache import prune as prune_cache
 from skill_bridge.compat import lossy_fields
 from skill_bridge.config import (
     DEFAULT_CONFIG_NAME,
@@ -99,6 +103,18 @@ ACTION_STYLES = {
     "skip": "dim",
     "error": "red",
 }
+
+
+def _format_bytes(count: int) -> str:
+    """Human size for a cache report: bytes, then KiB, MiB or GiB."""
+    if count < 1024:
+        return f"{count} B"
+    value = float(count)
+    for unit in ("KiB", "MiB", "GiB"):
+        value /= 1024
+        if value < 1024 or unit == "GiB":
+            return f"{value:.1f} {unit}"
+    return f"{count} B"
 
 
 def _parse_format(value: str) -> AgentFormat:
@@ -2557,6 +2573,97 @@ def watch_cmd(
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
+
+
+@main.group("cache")
+def cache_group() -> None:
+    """Inspect and prune cached conversions and git checkouts."""
+
+
+@cache_group.command("list")
+def cache_list_cmd() -> None:
+    """List cached conversions and git checkouts, with their size."""
+    root = cache_root()
+    console.print(f"[bold]Cache:[/bold] {escape(str(root))}")
+    rows = cached_conversions()
+    if rows:
+        table = Table()
+        table.add_column("Target", style="cyan")
+        table.add_column("Size", justify="right")
+        table.add_column("State")
+        table.add_column("Entry", style="dim")
+        for row in rows:
+            state = "current" if row.current else "stale"
+            table.add_row(
+                escape(row.target or "?"),
+                _format_bytes(row.bytes),
+                state,
+                escape(row.key[:12]),
+            )
+        console.print(table)
+        total = sum(row.bytes for row in rows)
+        console.print(f"[bold]{len(rows)} conversion(s)[/bold], {_format_bytes(total)}")
+    else:
+        console.print("[dim]No cached conversions.[/dim]")
+    checkouts = cached_checkouts()
+    if checkouts:
+        console.print(f"\n[bold]Git checkouts[/bold] ({len(checkouts)}):")
+        for item in checkouts:
+            label = item.origin or item.path.name
+            console.print(
+                f"  {escape(label)} -> {escape(str(item.path))} "
+                f"[dim]({_format_bytes(item.bytes)})[/dim]"
+            )
+    else:
+        console.print("\n[dim]No git checkouts.[/dim]")
+
+
+@cache_group.command("prune")
+@click.option(
+    "--all",
+    "all_entries",
+    is_flag=True,
+    help="Remove every cached conversion, including current ones",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="List what would be removed without deleting it",
+)
+def cache_prune_cmd(all_entries: bool, dry_run: bool) -> None:
+    """Remove stale cached conversions; git checkouts are kept.
+
+    A stale entry is one the running code cannot read back: its manifest is
+    missing or damaged, or it was written by a different converter version.
+    `--all` removes every conversion entry; the next doctor or diff converts
+    again. Git checkouts are sources, not derived output, so they stay.
+    """
+    removed, freed = prune_cache(all_entries=all_entries, dry_run=dry_run)
+    verb = "would remove" if dry_run else "removed"
+    for row in removed:
+        console.print(
+            f"[red]{verb:<12}[/] {escape(row.target or '?')} "
+            f"[dim]{escape(row.key[:12])} ({_format_bytes(row.bytes)})[/dim]"
+        )
+    kept = len(cached_checkouts())
+    if not removed:
+        console.print("[dim]Nothing to prune.[/dim]")
+    elif dry_run:
+        console.print(
+            f"\n[bold]Would remove {len(removed)} conversion(s), "
+            f"freeing {_format_bytes(freed)}[/bold]. "
+            "Re-run without --dry-run to delete them."
+        )
+    else:
+        console.print(
+            f"\n[bold]Removed {len(removed)} conversion(s), "
+            f"freed {_format_bytes(freed)}[/bold]"
+        )
+    if kept:
+        console.print(
+            f"[dim]Kept {kept} git checkout(s): they are sources, "
+            "not cache entries.[/dim]"
+        )
 
 
 @main.command("batch")

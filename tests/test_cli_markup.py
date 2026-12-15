@@ -71,7 +71,14 @@ SAFE_FIELDS = {
 }
 
 #: Calls that turn any value into safe text, or that are a number.
-SAFE_CALLS = ("escape(", "len(", ".join(", "is_bridge_generated(", "counts[")
+SAFE_CALLS = (
+    "escape(",
+    "len(",
+    ".join(",
+    "is_bridge_generated(",
+    "counts[",
+    "_format_bytes(",
+)
 
 #: Calls that only pick a word or a number out of our own values.
 SAFE_SUFFIXES = (".capitalize()", ".selected()")
