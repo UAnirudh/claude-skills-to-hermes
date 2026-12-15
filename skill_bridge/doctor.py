@@ -414,8 +414,8 @@ class _Pass:
                     target,
                     skill_dir,
                     "merge conflict markers left in "
-                    f"{describe_conflicts(conflicts)}; resolve them, "
-                    "then skill-bridge accept",
+                    f"{describe_conflicts(conflicts)}; resolve them with "
+                    "skill-bridge conflicts",
                     [FileDifference(name, CHANGED, line) for name, line in conflicts],
                 )
             )

@@ -40,6 +40,14 @@ from skill_bridge.config import (
     save_config,
     update_auto_import_config,
 )
+from skill_bridge.conflicts import (
+    ConflictedCopy,
+    ConflictResolutionError,
+    accept_pending,
+    apply_resolution,
+    find_conflicts,
+    find_pending_accepts,
+)
 from skill_bridge.converter import (
     ConversionPlan,
     DuplicateDestinationsError,
@@ -75,7 +83,12 @@ from skill_bridge.doctor import (
 )
 from skill_bridge.formats.base import all_exporters, get_exporter, load_exporters
 from skill_bridge.lint import lint_matrix, lint_skill
-from skill_bridge.locking import DEFAULT_LOCK_WAIT, LockTimeout
+from skill_bridge.locking import (
+    DEFAULT_LOCK_WAIT,
+    LockTimeout,
+    exclusive_run,
+    lock_path,
+)
 from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
@@ -272,7 +285,7 @@ DOCTOR_SECTIONS = (
     (
         CONFLICTED,
         "Unresolved merge conflicts",
-        "edit the markers out, then skill-bridge accept",
+        "skill-bridge conflicts lists and resolves these",
         "bright_red",
     ),
     (OUT_OF_SYNC, "Out of sync", "--fix refreshes these from their source", "yellow"),
@@ -1295,6 +1308,151 @@ def accept_cmd(
             f"{escape(str(finding.skill_dir))}"
         )
     console.print(f"\n[bold]Accepted {len(result.accepted)} copy(ies)[/bold]")
+
+
+def _print_conflicts(copies: list[ConflictedCopy]) -> None:
+    """List each conflicted copy with the files and harness sides."""
+    console.print("[bold]Unresolved merge conflicts[/bold]")
+    for copy in copies:
+        console.print(
+            f"\n  [bright_red]{escape(copy.skill_name)}[/bright_red] "
+            f"({copy.target_format.value}) "
+            f"[dim]{escape(str(copy.skill_dir))}[/dim]"
+        )
+        for entry in copy.files:
+            sides = "; ".join(f"{ours} vs {theirs}" for ours, theirs in entry.sides)
+            if not sides:
+                sides = "sides unknown"
+            console.print(
+                f"    {escape(entry.name)} "
+                f"(line {escape(str(entry.line))}): {escape(sides)}"
+            )
+    skills = len({copy.skill_name for copy in copies})
+    console.print(
+        f"\n[bold]{len(copies)} conflicted copy(ies)[/bold] in {skills} skill(s). "
+        "Choose a side with --keep <harness> or --keep-merge, or edit the "
+        "markers out and use --accept."
+    )
+
+
+@main.command("conflicts")
+@click.option("--profile", default=None, help="Profile name from skill-bridge.yaml")
+@click.option(
+    "-c",
+    "--config",
+    "config_path",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+)
+@click.option("--skill", "skill_name", default=None, help="Only this skill")
+@click.option(
+    "--keep",
+    "keep_harness",
+    default=None,
+    metavar="HARNESS",
+    help="Keep this harness's side of every conflict, then accept the copy",
+)
+@click.option(
+    "--keep-merge",
+    is_flag=True,
+    help="Keep both sides of every conflict, then accept the copy",
+)
+@click.option(
+    "--accept",
+    "accept_result",
+    is_flag=True,
+    help="Accept copies whose conflict markers were removed by hand",
+)
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding the profile lock",
+)
+def conflicts_cmd(
+    profile: str | None,
+    config_path: Path | None,
+    skill_name: str | None,
+    keep_harness: str | None,
+    keep_merge: bool,
+    accept_result: bool,
+    lock_timeout: float,
+) -> None:
+    """List unresolved merge conflicts, or settle them.
+
+    With no option, lists every generated copy that still holds conflict
+    markers, with each file and the harnesses that disagree there. `--keep
+    <harness>` keeps that harness's side of every conflict, `--keep-merge`
+    keeps both sides, and `--accept` blesses a copy whose markers were removed
+    by hand. A resolved copy is accepted, so doctor stops reporting it and the
+    next sync carries it to the other harnesses.
+    """
+    if sum(bool(value) for value in (keep_harness, keep_merge, accept_result)) > 1:
+        raise click.UsageError("Use one of --keep, --keep-merge or --accept")
+    keep = _parse_format(keep_harness).value if keep_harness is not None else None
+    try:
+        config = load_config(config_path)
+        prof = config.get_profile(profile)
+    except KeyError as exc:
+        message = str(exc.args[0]) if exc.args else str(exc)
+        console.print(f"[red]{escape(message)}[/red]")
+        raise SystemExit(1) from exc
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+
+    locations = prof.targets
+    if keep is not None or keep_merge:
+        with exclusive_run(lock_path(config_path), wait=lock_timeout):
+            copies = find_conflicts(locations, skill_name=skill_name)
+            if not copies:
+                console.print("Nothing to resolve.")
+                return
+            try:
+                resolved = apply_resolution(copies, keep=keep, keep_merge=keep_merge)
+            except ConflictResolutionError as exc:
+                console.print(f"[red]{escape(str(exc))}[/red]")
+                raise SystemExit(1) from exc
+        for copy in resolved:
+            choice = "kept both sides" if keep_merge else f"kept {keep}"
+            console.print(
+                f"{OK} resolved {escape(copy.skill_name)} "
+                f"({copy.target_format.value}): {escape(choice)} "
+                f"[dim]{escape(str(copy.skill_dir))}[/dim]"
+            )
+        console.print(f"\n[bold]Resolved {len(resolved)} copy(ies)[/bold]")
+        return
+
+    if accept_result:
+        with exclusive_run(lock_path(config_path), wait=lock_timeout):
+            blockers = find_conflicts(locations, skill_name=skill_name)
+            if blockers:
+                _print_conflicts(blockers)
+                console.print(
+                    "[red]Markers are still present; resolve them before "
+                    "accepting.[/red]"
+                )
+                raise SystemExit(1)
+            pending = find_pending_accepts(locations, skill_name=skill_name)
+            if not pending:
+                console.print("Nothing to accept.")
+                return
+            accepted = accept_pending(pending)
+        for item in accepted:
+            console.print(
+                f"{OK} accepted {escape(item.skill_name)} "
+                f"({item.target_format.value}): "
+                f"{escape(str(item.skill_dir))}"
+            )
+        console.print(f"\n[bold]Accepted {len(accepted)} copy(ies)[/bold]")
+        return
+
+    copies = find_conflicts(locations, skill_name=skill_name)
+    if not copies:
+        console.print("No merge conflicts.")
+        return
+    _print_conflicts(copies)
 
 
 @main.command("annotate")

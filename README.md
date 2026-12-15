@@ -573,6 +573,52 @@ edit still just wins. Merged files are written with the usual provenance marker,
 so a later change to the skill's source is a decision to make rather than a
 silent overwrite.
 
+## Resolving merge conflicts
+
+A merge writes both sides between `<<<<<<<` and `>>>>>>>` markers when two
+harnesses changed the same lines. The merged copy is not sent to any other
+harness while it still holds those markers. `skill-bridge conflicts` lists
+every conflicted copy and shows which harnesses disagree in each file:
+
+```bash
+skill-bridge conflicts
+```
+
+```
+Unresolved merge conflicts
+
+  demo (claude-code) /home/me/.claude/skills/demo
+    SKILL.md (line 12): claude-code vs hermes
+  demo (hermes) /home/me/.hermes/skills/demo
+    SKILL.md (line 12): claude-code vs hermes
+
+2 conflicted copy(ies) in 1 skill(s). Choose a side with --keep <harness> or
+--keep-merge, or edit the markers out and use --accept.
+```
+
+There are three ways to settle every conflict in the profile:
+
+```bash
+# Keep one harness's side of every conflict block
+skill-bridge conflicts --keep claude-code
+
+# Keep both sides, first the opening side then the closing side
+skill-bridge conflicts --keep-merge
+
+# Accept copies whose markers you removed by hand
+skill-bridge conflicts --accept
+```
+
+`--keep` and `--keep-merge` remove the markers and accept the result, so
+`doctor` stops reporting the copy and the next `sync` carries its text to the
+other harnesses. Changes that merged cleanly outside the conflict blocks stay
+in the file. A harness that is not one of the sides stops the run with exit
+code 1 before any file changes. `--accept` does not edit any file: it blesses a
+copy whose markers were removed by hand, and refuses with exit code 1 while
+markers remain. Use `--skill NAME` for one skill, `--profile NAME` for one
+profile, and `-c PATH` for a config file elsewhere. Like `accept`, a write
+takes the profile lock; `--lock-timeout` sets how long it waits.
+
 ## Reverse conversion
 
 Pull skills from any harness into another:
@@ -611,6 +657,7 @@ skill-bridge cache list   # cached conversions and git checkouts, with size
 skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts are kept
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
+skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harness> | --keep-merge | --accept] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
