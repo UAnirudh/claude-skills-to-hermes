@@ -302,12 +302,12 @@ def test_a_bad_side_in_one_file_leaves_every_file_untouched(tmp_path):
 
 def test_accept_blesses_copies_whose_markers_were_removed_by_hand(tmp_path):
     config, claude, hermes = conflicted_project(tmp_path)
-    edited: list[str] = []
+    edited: list[bytes] = []
     for root in (claude, hermes):
         path = root / "demo" / "SKILL.md"
         resolved = resolve_text(path.read_bytes(), keep="claude-code")
         path.write_bytes(resolved)
-        edited.append(resolved.decode("utf-8"))
+        edited.append(resolved)
 
     result = CliRunner().invoke(
         main, ["conflicts", "--config", str(config), "--accept"]
@@ -315,7 +315,9 @@ def test_accept_blesses_copies_whose_markers_were_removed_by_hand(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert "Accepted 2 copy(ies)" in result.output
-    assert _texts(claude, hermes) == edited
+    assert [
+        (root / "demo" / "SKILL.md").read_bytes() for root in (claude, hermes)
+    ] == edited
     assert diagnose(_targets(config)).clean
 
 
