@@ -276,7 +276,8 @@ without rewriting each other's files; changing a profile's `ref:` (or removing
 it, which reads the default branch) checks that ref out separately instead of
 reusing what another one left behind.
 
-Each copy records the repository, ref and folder it was read from. When the
+Each copy records the repository, ref, folder and the commit it was converted
+from (the commit the checkout was at, not the ref name, which moves). When the
 checkout is not on the machine — a fresh CI runner, or a cache that was cleared
 — those copies are reported as **not fetched** rather than as skills whose
 source was deleted, and `sync --prune` leaves them alone instead of deleting
@@ -294,8 +295,8 @@ before it reads, so a push reaches the harnesses on the next run; `watch` keeps
 reading the checkout it already has rather than fetching on every file event. A
 fetch that fails — a laptop offline, a remote that is down — keeps the last
 checkout, and the run prints which repository it could not refresh and which
-checkout it read instead, so nothing is converted quietly from content the run
-could not update. Add `on_refresh_failure: fail` to the profile (or pass
+checkout it read instead, with the checkout's commit and how old that commit
+is, so nothing is converted quietly from content the run could not update. Add `on_refresh_failure: fail` to the profile (or pass
 `--refresh-failure fail` to `sync` or `fetch`) to make that failure stop the run
 with exit status 1 instead; `warn`, the default, is what lets an offline machine
 still sync. CI should use `fail`: a warning can be missed, but a failed refresh

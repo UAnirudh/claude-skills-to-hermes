@@ -47,6 +47,7 @@ from skill_bridge.prune import (
 from skill_bridge.remote import (
     RefreshFailure,
     checkout,
+    checkout_commit,
     checkout_dir,
     normalize_refresh_policy,
 )
@@ -184,6 +185,11 @@ def _git_origin(loc: SkillLocation, skill_dir: Path) -> dict[str, str] | None:
     origin = {"url": loc.git.url, "path": inner}
     if loc.git.ref:
         origin["ref"] = loc.git.ref
+    # The commit the checkout is at now, not the ref name: the ref moves, so
+    # only the commit says what the copy was actually converted from.
+    commit = checkout_commit(loc.git)
+    if commit:
+        origin["commit"] = commit
     return origin
 
 

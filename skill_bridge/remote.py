@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -248,11 +249,68 @@ class RefreshFailure:
     path: Path
 
     def describe(self) -> str:
-        """One line naming the repository, why it failed and what was read."""
-        return (
-            f"Could not refresh {self.git.label}: {self.error}. "
-            f"Using the checkout at {self.path}."
-        )
+        """One line naming the repository, why it failed and what was read.
+
+        The checkout is named with its commit and how old that commit is, so
+        a fallback warning tells the reader how stale the content may be
+        instead of only where it sits.
+        """
+        using = f"Using the checkout at {self.path}."
+        sha, committed = _head_info(self.path)
+        if sha:
+            detail = f"commit {sha[:12]}"
+            if committed is not None:
+                detail += f", committed {_format_age(time.time() - committed)} ago"
+            using = f"Using the checkout at {self.path} ({detail})."
+        return f"Could not refresh {self.git.label}: {self.error}. {using}"
+
+
+def _format_age(seconds: float) -> str:
+    """A rough age in the largest whole unit, for a refresh warning."""
+    seconds = max(0.0, seconds)
+    if seconds < 60:
+        return "under a minute"
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    days = hours // 24
+    if days < 30:
+        return f"{days} day{'s' if days != 1 else ''}"
+    months = days // 30
+    if months < 12:
+        return f"{months} month{'s' if months != 1 else ''}"
+    years = max(1, days // 365)
+    return f"{years} year{'s' if years != 1 else ''}"
+
+
+def _head_info(dest: Path) -> tuple[str | None, float | None]:
+    """The commit a checkout sits at and when it was committed (Unix time)."""
+    try:
+        output = _run(["log", "-1", "--format=%H %ct"], cwd=dest).strip()
+    except RemoteError:
+        return None, None
+    sha, _, stamp = output.partition(" ")
+    try:
+        committed = float(stamp)
+    except ValueError:
+        committed = None
+    return sha or None, committed
+
+
+def checkout_commit(git: GitSource) -> str | None:
+    """The commit this source's checkout sits at, or None when unreadable.
+
+    A copy's marker records it beside the repository and path, so the commit
+    a conversion was made from can be named later even after the branch has
+    moved on.
+    """
+    dest = checkout_dir(git)
+    if not (dest / ".git").is_dir():
+        return None
+    return _head_info(dest)[0]
 
 
 def _ref_slug(ref: str) -> str:

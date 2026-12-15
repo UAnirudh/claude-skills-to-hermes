@@ -9,11 +9,13 @@ the refresh, the failure messages and the whole sync that reads them.
 from __future__ import annotations
 
 import base64
+import os
 import shutil
 import subprocess
 import sys
 import textwrap
 import threading
+import time
 import warnings
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1185,13 +1187,28 @@ def lose_the_checkout(tmp_path: Path, repo: Path, *, ref: str | None = None) -> 
     checkout_dir(git_source(repo, ref=ref)).rename(tmp_path / "checked-out-away")
 
 
+def head_of(repo: Path) -> str:
+    """The commit a repository is at."""
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
 def test_a_copy_records_the_repository_it_came_from(tmp_path):
     repo = make_repo(tmp_path)
     target = sync_one(repo, tmp_path)
 
     origin = read_marker(target / "code-review")["source-git"]
 
-    assert origin == {"url": str(repo), "path": "skills/code-review"}
+    assert origin == {
+        "url": str(repo),
+        "path": "skills/code-review",
+        "commit": head_of(repo),
+    }
 
 
 def test_the_origin_records_the_ref_too(tmp_path):
@@ -1202,6 +1219,19 @@ def test_the_origin_records_the_ref_too(tmp_path):
 
     assert origin["ref"] == "main"
     assert origin["url"] == str(repo)
+
+
+def test_the_recorded_commit_follows_the_branch(tmp_path):
+    repo = make_repo(tmp_path)
+    target = sync_one(repo, tmp_path)
+    first = head_of(repo)
+    commit_change(repo, "New instructions.")
+
+    sync_one(repo, tmp_path)
+
+    origin = read_marker(target / "code-review")["source-git"]
+    assert origin["commit"] == head_of(repo)
+    assert origin["commit"] != first
 
 
 def test_a_missing_checkout_is_waiting_rather_than_stale(tmp_path):
@@ -1354,6 +1384,54 @@ def test_a_collected_refresh_failure_is_reported_by_the_caller(tmp_path):
     assert len(failures) == 1
     assert "Using the checkout" in failures[0].describe()
     assert "skills-repo" in failures[0].describe()
+
+
+def test_a_refresh_failure_names_the_commit_and_age_of_the_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    head = head_of(repo)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+
+    checkout(source, refresh=True, failures=failures)
+
+    described = failures[0].describe()
+    assert f"commit {head[:12]}" in described
+    assert "committed" in described and "ago" in described
+
+
+def test_an_old_commit_is_reported_in_days(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    path = checkout(source)
+    stamp = f"{time.time() - 3 * 86400:.0f} +0000"
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--amend",
+            "-q",
+            "--no-edit",
+            "--date",
+            stamp,
+        ],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, GIT_COMMITTER_DATE=stamp),
+    )
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+
+    checkout(source, refresh=True, failures=failures)
+
+    assert "committed 3 days ago" in failures[0].describe()
 
 
 def test_an_unknown_refresh_policy_names_the_setting(tmp_path):
