@@ -107,14 +107,36 @@ def _lines(data: bytes) -> list[str] | None:
         return None
 
 
+def _normalized_lines(data: bytes) -> list[str] | None:
+    """A text file's lines with `\n` endings, or None when it is not text.
+
+    Two harnesses on two platforms can hold the same copy with different line
+    endings. Comparing raw lines would call every line a change and conflict
+    the whole file, so endings are normalized before the merge and the chosen
+    style is put back on the result.
+    """
+    lines = _lines(data)
+    if lines is None:
+        return None
+    return [line.replace("\r\n", "\n") for line in lines]
+
+
 def _merge_text(
     base: bytes, ours: bytes, theirs: bytes, ours_label: str, theirs_label: str
 ) -> tuple[list[str], bool] | None:
     """Line-merge two text files, or None when either is not text."""
-    base_lines, ours_lines, theirs_lines = _lines(base), _lines(ours), _lines(theirs)
+    base_lines = _normalized_lines(base)
+    ours_lines = _normalized_lines(ours)
+    theirs_lines = _normalized_lines(theirs)
     if base_lines is None or ours_lines is None or theirs_lines is None:
         return None
-    return _merge_lines(base_lines, ours_lines, theirs_lines, ours_label, theirs_label)
+    lines, conflicted = _merge_lines(
+        base_lines, ours_lines, theirs_lines, ours_label, theirs_label
+    )
+    if b"\r\n" in base or b"\r\n" in ours or b"\r\n" in theirs:
+        # The result keeps the Windows line endings, including the markers.
+        lines = [line[:-1] + "\r\n" if line.endswith("\n") else line for line in lines]
+    return lines, conflicted
 
 
 def _changes(base: list[str], side: list[str]) -> list[_Change]:

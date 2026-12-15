@@ -86,6 +86,34 @@ def test_a_last_line_without_a_newline_keeps_the_markers_apart():
     assert "mine\n=======\n" in _text(content)
 
 
+def test_crlf_content_gets_crlf_conflict_markers():
+    content, reason = merge_file(
+        b"one\r\ntwo\r\nthree\r\n",
+        b"one\r\nmine\r\nthree\r\n",
+        b"one\r\nyours\r\nthree\r\n",
+        ours_label="claude-code",
+        theirs_label="hermes",
+    )
+
+    text = _text(content)
+    assert "\n" not in text.replace("\r\n", "")
+    assert "<<<<<<< claude-code\r\n" in text
+    assert "mine\r\n=======\r\n" in text
+    assert "yours\r\n>>>>>>> hermes\r\n" in text
+    assert reason == "conflict markers written"
+
+
+def test_a_windows_copy_and_a_unix_copy_merge_cleanly():
+    content, reason = merge_file(
+        b"one\r\ntwo\r\nthree\r\n",
+        b"one\r\nTWO\r\nthree\r\n",
+        b"one\ntwo\nTHREE\n",
+    )
+
+    assert reason is None
+    assert content == b"one\r\nTWO\r\nTHREE\r\n"
+
+
 def test_merge_trees_keeps_a_file_only_one_side_added():
     result = merge_trees({}, {"new.md": b"added\n"}, {})
 

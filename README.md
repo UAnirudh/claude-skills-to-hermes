@@ -207,6 +207,8 @@ edited. Each copy is compared with its recorded source converted again — the
 state both started from — and the two edits are combined, so work on different
 lines all survives. Where the copies disagree, the synced copy keeps both
 versions between `<<<<<<<` and `>>>>>>>` markers and `sync` names the files; a
+copy saved with Windows line endings and one with Unix endings are compared as
+the same text, and the result keeps Windows endings when either side has them; a
 copy written for another harness format is converted into the format being
 merged first, so the two are compared like with like. The merge only reads the
 copies: the result is built in a temporary directory and written to the
