@@ -2402,6 +2402,7 @@ def _sync_one(
     # that visible, instead of a warning from deeper down that CI never reads.
     failures: list[RefreshFailure] = []
     warning: str | None = None
+    missing_skill: FileNotFoundError | None = None
     if dry_run and not as_json:
         console.print("[dim]Dry run: nothing is written to any harness.[/dim]")
     try:
@@ -2427,6 +2428,10 @@ def _sync_one(
             _sync_error(str(exc), as_json)
         # Nothing left to import is exactly when pruning matters most.
         warning = str(exc)
+        if skill_name is not None and str(exc).startswith("Skill '"):
+            # A name given with --skill that no source holds may be a typo.
+            # Pruning decides below whether the name matched a stale copy.
+            missing_skill = exc
         if not as_json:
             console.print(f"{WARN} {escape(warning)}")
     if not as_json:
@@ -2454,6 +2459,15 @@ def _sync_one(
             _sync_error(str(exc.args[0]) if exc.args else str(exc), as_json)
         except FileNotFoundError as exc:
             _sync_error(str(exc), as_json)
+        if (
+            missing_skill is not None
+            and outcome is not None
+            and not outcome.plan.items
+            and not outcome.removed
+        ):
+            # Nothing was imported and nothing was pruned: the name is wrong,
+            # so a CI gate must not pass on it.
+            _sync_error(str(missing_skill), as_json)
         if not as_json:
             _print_removals(
                 outcome.plan,

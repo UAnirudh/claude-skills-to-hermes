@@ -874,3 +874,31 @@ def test_batch_needs_a_target_format(tmp_path, home):
 
     assert result.exit_code == 1
     assert "Specify --all-agents" in result.output
+
+
+def test_sync_prune_does_not_hide_a_misspelled_skill_name(tmp_path, home):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    assert run("sync", "--config", str(config)).exit_code == 0
+
+    typo = run("sync", "--config", str(config), "--skill", "no-such-skill", "--prune")
+
+    assert typo.exit_code == 1
+    assert "Skill 'no-such-skill' not found" in typo.output
+    assert (target / "demo" / "SKILL.md").is_file()
+
+
+def test_sync_prune_still_removes_a_named_skill_that_disappeared(tmp_path, home):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    write_skill(source, "kept")
+    config = write_config(tmp_path, source, target)
+    assert run("sync", "--config", str(config)).exit_code == 0
+    (source / "demo").rename(tmp_path / "demo-gone")
+
+    result = run("sync", "--config", str(config), "--skill", "demo", "--prune")
+
+    assert result.exit_code == 0, result.output
+    assert not (target / "demo").exists()
+    assert (target / "kept" / "SKILL.md").is_file()

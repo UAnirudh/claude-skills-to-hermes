@@ -233,15 +233,18 @@ exit code 1 says at least one did.
 `report-version`, `profile`, `dry-run`, `conversions` (skill, target, source,
 output, action `synced`/`would-write`/`skipped`, replaced copy, warnings),
 `refresh-failures` (source, error, checkout, and the full sentence), `prune`
-with `--prune` (`planned` and `removed` copies), and `summary` counts. With
-`--all-profiles` the document holds one entry per profile under `profiles`,
-and `failed-profiles` names the ones that failed. Errors go to stderr, so
-stdout is either one valid document or empty.
+with `--prune` (`planned` and `removed` copies; `null` without `--prune`),
+`summary` counts, and `warnings` when the run had nothing to import but went
+on to prune. With `--all-profiles` the document holds one entry per profile
+under `profiles`, and `failed-profiles` names the ones that failed. Errors go
+to stderr, so stdout is either one valid document or empty.
 
 `sync` refreshes copies but never deletes them, so rename or delete a source
 skill and the old copy stays in every harness. `sync --prune` removes those
 copies using the `.skill-bridge.json` marker to prove where each one came
-from. `sync --dry-run` reports the whole run instead of making it: each write
+from. A `--skill` name that no source holds still exits 1 unless a stale copy
+for that name is removed (or planned in a dry run), so a misspelled name is
+not hidden. `sync --dry-run` reports the whole run instead of making it: each write
 it prints as `would`, with the notes and warnings it would print anyway (the
 merge it would combine, the copy a choice would keep, the copy it refuses to
 read), merges and each write being worked out in a throwaway directory, and
@@ -427,7 +430,8 @@ whether the running code can still use the entry) and the git checkouts kept
 beside them. `skill-bridge cache prune` deletes entries the running code can
 no longer read (written by another code digest, or damaged) and sweeps old
 temporary folders; `--all` deletes every conversion entry, and `--dry-run`
-lists what would go. Git checkouts are sources, not derived output, so
+lists the entries that would go (old temporary folders are swept by a real
+run, not a dry run). Git checkouts are sources, not derived output, so
 `cache prune` never deletes one.
 
 A copy whose marker records an older skill-bridge than the one running is
