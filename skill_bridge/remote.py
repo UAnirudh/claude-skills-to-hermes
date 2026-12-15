@@ -478,6 +478,56 @@ def _select(repo: Path, ref: str) -> None:
     )
 
 
+def _has_submodules(repo: Path) -> bool:
+    """True when the checked-out tree names submodules to initialise."""
+    return (repo / ".gitmodules").is_file()
+
+
+def _update_submodules(repo: Path, git: GitSource) -> None:
+    """Bring every submodule to the commit this checkout records.
+
+    A clone without submodules leaves an empty folder where each submodule
+    belongs, so skills kept there are invisible — and a guarded prune would
+    read their copies as orphans whose source is gone. `sync` (and `fetch
+    --refresh`) run this after checking out, and a clone runs it before the
+    checkout is moved into place. The submodule URLs follow `.gitmodules`, so
+    a repository that moved a submodule to another host follows it.
+
+    Credentials stay scoped to the repository's own origin, so a submodule on
+    another host gets no credentials from here and fails with the usual
+    message if it needs some.
+    """
+    if not _has_submodules(repo):
+        return
+    _run(["submodule", "sync", "--recursive"], cwd=repo)
+    _run(["submodule", "update", "--init", "--recursive"], cwd=repo, auth=git)
+
+
+def _uninitialised_submodules(repo: Path) -> list[str]:
+    """Submodule folders in this checkout that are still empty placeholders.
+
+    An initialised submodule has its own `.git` (a file with a link to the
+    superproject's modules folder, or a directory). A checkout cloned without
+    submodules has the folder from the tree but nothing inside it.
+    """
+    try:
+        text = (repo / ".gitmodules").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    missing: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("path"):
+            continue
+        key, _, value = stripped.partition("=")
+        if key.strip() != "path":
+            continue
+        rel = value.strip().strip('"')
+        if rel and not (repo / rel / ".git").exists():
+            missing.append(rel)
+    return missing
+
+
 def _clone(git: GitSource, dest: Path) -> None:
     """Clone into a staging directory, then move it into place in one step."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -486,6 +536,7 @@ def _clone(git: GitSource, dest: Path) -> None:
         _run(["clone", "--quiet", "--", git.url, str(staging)], auth=git)
         if git.ref:
             _select(staging, git.ref)
+        _update_submodules(staging, git)
         try:
             os.replace(staging, dest)
         except OSError:
@@ -537,10 +588,23 @@ def _refresh(git: GitSource, dest: Path) -> None:
         auth=git,
     )
     _drop_stale_branches(dest)
+    before = _run(["rev-parse", "HEAD"], cwd=dest).strip()
     if git.ref:
         _select(dest, git.ref)
     else:
         _run(["checkout", "--quiet", "--force", "FETCH_HEAD"], cwd=dest)
+    try:
+        _update_submodules(dest, git)
+    except RemoteError:
+        # The tree already moved to the new commit. A refresh that falls back
+        # to the last checkout must put the tree back first, or it would read
+        # a mix of two commits.
+        try:
+            _run(["checkout", "--quiet", "--force", before], cwd=dest)
+            _update_submodules(dest, git)
+        except RemoteError:
+            pass  # rolling back is best effort; the original error still reports
+        raise
 
 
 def _inside(git: GitSource, dest: Path) -> Path:
@@ -627,4 +691,11 @@ def checkout(
                     ) from exc
                 if failures is None:
                     warnings.warn(failure.describe(), RuntimeWarning, stacklevel=2)
+    missing = _uninitialised_submodules(dest)
+    if missing:
+        raise RemoteError(
+            f"{git.label} has uninitialised submodules ({', '.join(missing)}), "
+            "so the skills kept there are not in the checkout. Run "
+            "skill-bridge fetch --refresh to initialise them"
+        )
     return _inside(git, dest)

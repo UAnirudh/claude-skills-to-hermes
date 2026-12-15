@@ -313,6 +313,15 @@ ref named instead of converting the last content that branch had, and that
 failure is not the `on_refresh_failure` fallback: the remote answered, so the
 run stops whatever policy the profile sets.
 
+Submodules are initialised: a clone and a refresh bring each submodule to the
+commit the repository records, so skills kept in a submodule are there when
+the checkout is read. A checkout that still has an empty submodule folder
+(cloned by an older skill-bridge, say) stops with the folder named and the
+command to fix it, instead of reading a tree that is missing those skills. If
+a refresh cannot update a submodule, the checkout is put back where it was
+and the refresh failure rules apply: it is reported, or fails the run with
+`on_refresh_failure: fail`.
+
 A clone or a refresh holds one lock for that checkout, so two runs on the same
 repository and ref take turns instead of cloning into or updating one folder at
 the same time. The second run waits `--lock-timeout` seconds (10 by default) and

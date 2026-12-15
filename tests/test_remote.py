@@ -22,7 +22,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from skill_bridge import cache
+from skill_bridge import cache, remote
 from skill_bridge.cache import cache_root
 from skill_bridge.cli import main
 from skill_bridge.config import (
@@ -1740,3 +1740,166 @@ def test_watch_explains_a_repository_it_cannot_check_out(tmp_path):
     assert result.exit_code == 1, result.output
     assert "git clone failed" in result.output
     assert "Traceback" not in result.output
+
+
+# --- skills kept in a submodule --------------------------------------------
+
+
+def make_submodule_repo(root: Path) -> Path:
+    """A skills repository whose skill lives in a submodule at vendor/lib."""
+    lib = root / "skill-lib"
+    skill = lib / "skills" / "code-review"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        SKILL.format(body="Read the diff."), encoding="utf-8"
+    )
+    git(lib, "init", "-q", "-b", "main")
+    git(lib, "add", "-A")
+    git(lib, "commit", "-q", "-m", "add code-review")
+
+    repo = root / "skills-repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("# skills\n", encoding="utf-8")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "root")
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "submodule",
+            "add",
+            "-q",
+            str(lib),
+            "vendor/lib",
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    git(repo, "commit", "-q", "-m", "add the lib submodule")
+    return repo
+
+
+def commit_submodule_change(root: Path, body: str) -> None:
+    """Move the lib submodule to a new commit and record it in the superproject."""
+    lib = root / "skill-lib"
+    (lib / "skills" / "code-review" / "SKILL.md").write_text(
+        SKILL.format(body=body), encoding="utf-8"
+    )
+    git(lib, "add", "-A")
+    git(lib, "commit", "-q", "-m", "rewrite the skill")
+    repo = root / "skills-repo"
+    sub = repo / "vendor" / "lib"
+    git(sub, "fetch", "-q")
+    git(sub, "checkout", "-q", "FETCH_HEAD")
+    git(repo, "add", "vendor/lib")
+    git(repo, "commit", "-q", "-m", "move the submodule")
+
+
+def test_a_clone_initialises_submodules(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_submodule_repo(tmp_path)
+
+    path = checkout(git_source(repo))
+
+    skill = path / "vendor" / "lib" / "skills" / "code-review" / "SKILL.md"
+    assert skill.is_file()
+    assert "Read the diff." in skill.read_text(encoding="utf-8")
+
+
+def test_sync_converts_a_skill_that_lives_in_a_submodule(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_submodule_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo)}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    result = CliRunner().invoke(main, ["sync", "-c", str(path)])
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Synced 1 conversion(s)" in printed
+    assert (tmp_path / "out" / "code-review" / "SKILL.md").is_file()
+
+
+def test_a_refresh_moves_a_submodule_to_the_commit_the_repository_records(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_submodule_repo(tmp_path)
+    source = git_source(repo)
+    checkout(source)
+    commit_submodule_change(tmp_path, "Only on main.")
+
+    path = checkout(source, refresh=True)
+
+    skill = path / "vendor" / "lib" / "skills" / "code-review" / "SKILL.md"
+    assert "Only on main." in skill.read_text(encoding="utf-8")
+
+
+def test_a_checkout_with_an_empty_submodule_says_so(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_submodule_repo(tmp_path)
+    source = git_source(repo)
+    path = checkout(source)
+    # What a clone without submodule support leaves behind: the folder is
+    # there, empty, with no repository of its own.
+    shutil.rmtree(path / "vendor" / "lib")
+    (path / "vendor" / "lib").mkdir()
+
+    with pytest.raises(RemoteError, match="uninitialised submodules") as caught:
+        checkout(source, allow_fetch=False)
+
+    assert "vendor/lib" in str(caught.value)
+    assert "skill-bridge fetch --refresh" in str(caught.value)
+
+
+def test_a_failed_submodule_update_keeps_the_last_checkout(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_submodule_repo(tmp_path)
+    source = git_source(repo)
+    path = checkout(source)
+    before = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    commit_submodule_change(tmp_path, "Only on main.")
+    real_update = remote._update_submodules
+    calls: list[Path] = []
+
+    def flaky_update(repo_dir, git):
+        calls.append(repo_dir)
+        if len(calls) == 1:
+            raise RemoteError("git submodule failed: unreachable")
+        return real_update(repo_dir, git)
+
+    monkeypatch.setattr(remote, "_update_submodules", flaky_update)
+    failures = []
+
+    path = checkout(source, refresh=True, failures=failures)
+
+    assert len(calls) == 2  # the update failed, then the rollback put it back
+    assert len(failures) == 1
+    assert "git submodule failed" in str(failures[0].error)
+    after = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert after == before
+    skill = path / "vendor" / "lib" / "skills" / "code-review" / "SKILL.md"
+    assert "Read the diff." in skill.read_text(encoding="utf-8")
