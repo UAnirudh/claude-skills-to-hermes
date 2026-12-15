@@ -57,7 +57,13 @@ def is_relevant_event(event) -> bool:
     return Path(str(getattr(event, "src_path", ""))).suffix in WATCHED_SUFFIXES
 
 
-def watch_roots(profile: SyncProfile) -> list[Path]:
+def git_sources(profile: SyncProfile) -> list[SkillLocation]:
+    """The profile's git sources: repositories a watch checks out to read."""
+    locations = profile.sources or ([profile.source] if profile.source else [])
+    return [location for location in locations if location.git is not None]
+
+
+def watch_roots(profile: SyncProfile, *, allow_fetch: bool = True) -> list[Path]:
     """Directories this profile should watch.
 
     Resolved from the profile itself, so profiles written by ``install``
@@ -71,6 +77,10 @@ def watch_roots(profile: SyncProfile) -> list[Path]:
     watched, and the handler ignores the files its own sync just wrote
     (:meth:`SkillWatchHandler.should_react`), so a change fans out once instead
     of re-triggering itself.
+
+    ``allow_fetch=False`` is `watch --offline`: a git source already in the
+    cache is watched as it stands, and one that is not there is an error rather
+    than a clone.
     """
     if sources_include_targets(profile):
         targets: set[str] = set()
@@ -79,7 +89,7 @@ def watch_roots(profile: SyncProfile) -> list[Path]:
     roots: list[Path] = []
     seen: set[str] = set()
 
-    for location in profile_sources(profile):
+    for location in profile_sources(profile, allow_fetch=allow_fetch):
         if not location.path.is_dir():
             continue
         real = os.path.realpath(location.path)
@@ -100,10 +110,15 @@ class _RootWatcher:
     that disappears is forgotten here and scheduled again when it comes back.
     """
 
-    def __init__(self, observer, events, profile: SyncProfile) -> None:
+    def __init__(
+        self, observer, events, profile: SyncProfile, *, allow_fetch: bool = True
+    ) -> None:
         self.observer = observer
         self.events = events
         self.profile = profile
+        #: A rescan resolves the profile again; offline must survive it so a
+        #: watcher started with --offline never clones behind the user's back.
+        self.allow_fetch = allow_fetch
         #: Real path of each watched root, and the watch the observer returned.
         self.watches: dict[str, object] = {}
 
@@ -129,7 +144,10 @@ class _RootWatcher:
         covers: editing the config of a running watch changes its sources, and
         the ones it stopped naming must stop feeding it.
         """
-        wanted = {os.path.realpath(root): root for root in watch_roots(self.profile)}
+        wanted = {
+            os.path.realpath(root): root
+            for root in watch_roots(self.profile, allow_fetch=self.allow_fetch)
+        }
         for real, watch in list(self.watches.items()):
             if real in wanted and Path(real).is_dir():
                 continue
@@ -152,7 +170,9 @@ class _RootWatcher:
         return added
 
 
-def add_new_targets(profile: SyncProfile, new_roots: list[Path]) -> None:
+def add_new_targets(
+    profile: SyncProfile, new_roots: list[Path], *, allow_fetch: bool = True
+) -> None:
     """Target harness folders that appeared while this watch was running.
 
     An ``install --all`` profile's ``targets`` are the harnesses that existed
@@ -166,7 +186,7 @@ def add_new_targets(profile: SyncProfile, new_roots: list[Path]) -> None:
         return
     appearing = {os.path.realpath(root) for root in new_roots}
     targeted = {os.path.realpath(target.path) for target in profile.targets}
-    for location in profile_sources(profile):
+    for location in profile_sources(profile, allow_fetch=allow_fetch):
         real = os.path.realpath(location.path)
         # profile_sources already resolves one location per real directory.
         if real not in appearing or real in targeted:
@@ -239,11 +259,15 @@ class SkillWatchHandler:
         on_error=None,
         on_prune=None,
         merge: bool = False,
+        allow_fetch: bool = True,
     ) -> None:
         self.profile = profile
         self.debounce_seconds = debounce_seconds
         #: Combine copies edited in more than one harness instead of picking one.
         self.merge = merge
+        #: False for `watch --offline`: every sync reads the cache and never
+        #: clones or fetches a git source.
+        self.allow_fetch = allow_fetch
         self.on_sync = on_sync
         self.on_error = on_error
         self.on_prune = on_prune
@@ -266,7 +290,7 @@ class SkillWatchHandler:
         the copy the user just edited keeps the edit instead of overwriting it
         with another harness's older copy.
         """
-        for location in profile_sources(self.profile):
+        for location in profile_sources(self.profile, allow_fetch=self.allow_fetch):
             skill_dir = skill_dir_containing(path, location.path)
             if skill_dir is not None:
                 return location, skill_dir
@@ -309,6 +333,7 @@ class SkillWatchHandler:
                 skill_name=skill_dir.name,
                 merge=True,
                 implicit_merge=implicit,
+                allow_fetch=self.allow_fetch,
             )
         except FileNotFoundError:
             return []  # deleted between the event and the sync: prune owns that
@@ -328,8 +353,10 @@ class SkillWatchHandler:
         if not changed or any(item is None for item in changed):
             try:
                 if self.merge:
-                    return sync_profile(self.profile, merge=True)
-                return sync_profile(self.profile)
+                    return sync_profile(
+                        self.profile, merge=True, allow_fetch=self.allow_fetch
+                    )
+                return sync_profile(self.profile, allow_fetch=self.allow_fetch)
             except FileNotFoundError:
                 if not _sources_exist(self.profile):
                     raise
@@ -495,13 +522,16 @@ def watch_profile(
     on_prune=None,
     reload: Callable[[], SyncProfile | None] | None = None,
     merge: bool = False,
+    allow_fetch: bool = True,
 ) -> None:
     """Block and watch every source directory until interrupted.
 
     ``reload`` is asked at each rescan; returning a profile replaces the one
     being watched (targets, sources and validation follow the config file),
     returning None means nothing changed. ``merge`` survives a reload: it is how
-    this run was started, not something the config describes.
+    this run was started, not something the config describes. ``allow_fetch``
+    survives it too: `--offline` says this run never touches the network, which
+    no config edit can change.
     """
     if not profile.targets:
         raise RuntimeError(f"Profile '{profile.name}' has no targets to sync to")
@@ -515,6 +545,7 @@ def watch_profile(
         on_error=on_error,
         on_prune=on_prune,
         merge=merge,
+        allow_fetch=allow_fetch,
     )
 
     class Handler(FileSystemEventHandler):
@@ -523,7 +554,7 @@ def watch_profile(
 
     events = Handler()
     observer = Observer()
-    roots = _RootWatcher(observer, events, profile)
+    roots = _RootWatcher(observer, events, profile, allow_fetch=allow_fetch)
     started = False
     try:
         # Convert anything that was already there (e.g. `watch` started after
@@ -563,7 +594,7 @@ def watch_profile(
                     # Skills may already exist in a harness installed mid-watch;
                     # there will be no filesystem event for them. An --all
                     # profile also has to write into it, not just read it.
-                    add_new_targets(profile, new_roots)
+                    add_new_targets(profile, new_roots, allow_fetch=allow_fetch)
                 if fresh is not None:
                     handler.trigger("config changed", force=True)
                 elif new_roots:
@@ -587,6 +618,7 @@ def watch_from_config(
     on_error=None,
     on_prune=None,
     merge: bool = False,
+    allow_fetch: bool = True,
 ) -> None:
     config = load_config(config_path)
     profile = config.get_profile(profile_name)
@@ -600,4 +632,5 @@ def watch_from_config(
         on_prune=on_prune,
         reload=_config_reload(config.config_path, profile_name),
         merge=merge,
+        allow_fetch=allow_fetch,
     )

@@ -525,7 +525,7 @@ def test_an_event_during_a_sync_waits_for_it_instead_of_racing_it(home, monkeypa
     release = threading.Event()
     runs: list[str] = []
 
-    def slow_sync(_profile):
+    def slow_sync(_profile, **kwargs):
         runs.append("run")
         started.set()
         release.wait(5)

@@ -300,12 +300,12 @@ could not update. Add `on_refresh_failure: fail` to the profile (or pass
 with exit status 1 instead; `warn`, the default, is what lets an offline machine
 still sync. CI should use `fail`: a warning can be missed, but a failed refresh
 then fails the job instead of converting a checkout that may be stale.
-A run that must not touch the network can pass `--offline` to `sync` or
-`fetch`: the checkouts already in the cache are read as they are, and a
-repository that was never fetched is an error naming `skill-bridge fetch`
-instead of a clone. `skill-bridge fetch` checks the sources out and prints
-where each one landed, which is the copy a run reads (`--refresh` fetches
-current commits first).
+A run that must not touch the network can pass `--offline` to `sync`,
+`fetch` or `watch`: the checkouts already in the cache are read as they are,
+and a repository that was never fetched is an error naming
+`skill-bridge fetch` instead of a clone. `skill-bridge fetch` checks the
+sources out and prints where each one landed, which is the copy a run reads
+(`--refresh` fetches current commits first).
 
 A refresh also drops the remote branches the repository deleted, and the local
 branch a clone made from one. A profile on a branch that is gone fails with the
@@ -509,6 +509,13 @@ failed. Editing `skill-bridge.yaml` while it runs is picked up within a couple
 of seconds: targets and sources added, changed or removed apply and a sync runs,
 while a file caught mid-save is ignored until it parses again.
 
+`watch` never fetches an existing git checkout, so it stays off the network
+while it runs. It does clone one the cache does not have yet: `watch` prints
+`Cloning` and the path before that happens, and `Using checkout` for one it
+already has. `watch --offline` turns the clone off too: an existing checkout is
+watched as it stands, and a missing one stops the start with a message naming
+`skill-bridge fetch`.
+
 `watch --merge` runs every change through the same three-way merge as
 `sync --merge`: the skill that changed is combined with the other harnesses'
 edited copies instead of the changed copy simply overwriting them, and a lone
@@ -555,7 +562,7 @@ skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
-skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge]
+skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge] [--offline]
 skill-bridge batch <root> --all-agents | --to <format> [--dry-run] [--force]
 skill-bridge paths <format> [--scope global|project|both]
 ```

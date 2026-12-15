@@ -49,7 +49,7 @@ from skill_bridge.remote import (
     checkout_lock,
 )
 from skill_bridge.sync import collect_source_skills, run_sync, sync_profile
-from skill_bridge.watch import watch_roots
+from skill_bridge.watch import SkillWatchHandler, watch_roots
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
 
@@ -1585,6 +1585,107 @@ def test_fetch_offline_reports_a_checkout_it_did_not_fetch(tmp_path):
     assert result.exit_code == 0, result.output
     assert "git source(s) ready" in result.output
     assert "Could not refresh" not in result.output
+
+
+def test_watch_offline_refuses_to_clone_a_missing_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    profile = SyncProfile(
+        name="default",
+        source=SkillLocation.from_dict(
+            {"format": "claude-code", "git": str(repo), "path": "skills"}
+        ),
+        targets=[SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "out")],
+    )
+
+    with pytest.raises(RemoteError, match="--offline") as caught:
+        watch_roots(profile, allow_fetch=False)
+
+    assert "skill-bridge fetch" in str(caught.value)
+    assert not checkout_dir(git_source(repo, subdir="skills")).exists()
+
+
+def test_watch_offline_syncs_from_the_checkout_it_already_has(tmp_path):
+    repo = make_repo(tmp_path)
+    source = GitSource.parse(str(repo), subdir="skills")
+    checkout(source)
+    profile = SyncProfile(
+        name="default",
+        source=SkillLocation(
+            format=AgentFormat.CLAUDE_CODE, path=Path("/nowhere"), git=source
+        ),
+        targets=[SkillLocation(format=AgentFormat.HERMES, path=tmp_path / "out")],
+    )
+    repo.rename(tmp_path / "moved-away")
+    handler = SkillWatchHandler(profile, debounce_seconds=0.0, allow_fetch=False)
+
+    handler.trigger("change", force=True)
+
+    assert handler.last_error is None
+    assert (tmp_path / "out" / "code-review" / "SKILL.md").is_file()
+
+
+def test_watch_cli_says_it_clones_a_missing_checkout(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=True,
+    )
+    monkeypatch.setattr("skill_bridge.cli.watch_from_config", lambda **kwargs: None)
+
+    result = CliRunner().invoke(main, ["watch", "-c", str(path)])
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Cloning" in printed
+    assert "skills-repo" in printed
+    assert checkout_dir(git_source(repo, subdir="skills")).is_dir()
+
+
+def test_watch_cli_offline_reports_a_missing_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=True,
+    )
+
+    result = CliRunner().invoke(main, ["watch", "-c", str(path), "--offline"])
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "--offline" in printed
+    assert "skill-bridge fetch" in printed
+    assert not checkout_dir(git_source(repo, subdir="skills")).exists()
+
+
+def test_watch_cli_offline_reads_the_checkout_it_already_has(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=True,
+    )
+    seen: dict = {}
+
+    def fake(**kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr("skill_bridge.cli.watch_from_config", fake)
+
+    result = CliRunner().invoke(main, ["watch", "-c", str(path), "--offline"])
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Using checkout" in printed
+    assert "Cloning" not in printed
+    assert seen["allow_fetch"] is False
 
 
 def test_fetch_offline_refuses_a_refresh(tmp_path):

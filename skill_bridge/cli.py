@@ -75,7 +75,7 @@ from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
 from skill_bridge.prune import RemovalItem, RemovalPlan, apply_removals, plan_removals
-from skill_bridge.remote import RefreshFailure, RemoteError, checkout
+from skill_bridge.remote import RefreshFailure, RemoteError, checkout, checkout_dir
 from skill_bridge.sync import (
     newest_copy,
     plan_reverse,
@@ -85,7 +85,7 @@ from skill_bridge.sync import (
     run_sync,
 )
 from skill_bridge.validator import validate_skill
-from skill_bridge.watch import watch_from_config, watch_roots
+from skill_bridge.watch import git_sources, watch_from_config, watch_roots
 
 console = Console()
 OK = "[green]OK[/green]"
@@ -2459,10 +2459,25 @@ def fetch_cmd(
     is_flag=True,
     help="Combine copies edited in more than one harness instead of picking one",
 )
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Use the checkouts already in the cache; never clone or fetch",
+)
 def watch_cmd(
-    profile: str | None, config: Path | None, debounce: float, merge: bool
+    profile: str | None,
+    config: Path | None,
+    debounce: float,
+    merge: bool,
+    offline: bool,
 ) -> None:
-    """Watch source skills and re-sync to targets on change (Ctrl+C to stop)."""
+    """Watch source skills and re-sync to targets on change (Ctrl+C to stop).
+
+    `watch` never fetches an existing git checkout, but it does clone one the
+    cache does not have yet; that is said before the clone starts. `--offline`
+    turns the clone off too: an existing checkout is read as it stands and a
+    missing one is an error naming `skill-bridge fetch`.
+    """
     try:
         cfg = load_config(config)
         prof = cfg.get_profile(profile)
@@ -2474,8 +2489,22 @@ def watch_cmd(
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
+    for location in git_sources(prof):
+        assert location.git is not None
+        dest = checkout_dir(location.git)
+        if (dest / ".git").is_dir():
+            console.print(
+                f"[dim]Using checkout[/dim] {escape(location.git.label)}: "
+                f"{escape(str(dest))} [dim](watch does not fetch)[/dim]"
+            )
+        elif not offline:
+            console.print(
+                f"[cyan]Cloning[/cyan] {escape(location.git.label)}: "
+                f"{escape(str(dest))}"
+            )
+
     try:
-        roots = watch_roots(prof)
+        roots = watch_roots(prof, allow_fetch=not offline)
     except RemoteError as exc:
         # A git source that cannot be checked out is not a watch with no roots:
         # nothing would ever appear there, so the reason has to be said now
@@ -2523,6 +2552,7 @@ def watch_cmd(
             on_error=on_error,
             on_prune=on_prune,
             merge=merge,
+            allow_fetch=not offline,
         )
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
