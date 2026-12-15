@@ -115,13 +115,15 @@ def profile_sources(
             for fmt, path, one_scope in _detected_sources(profile.source_scope, project)
             if not (skip_targets and fmt in target_formats)
         ]
-    policy = normalize_refresh_policy(on_refresh_failure or profile.on_refresh_failure)
+    profile_policy = normalize_refresh_policy(profile.on_refresh_failure)
     if profile.sources:
         return [
             _local(
                 loc,
                 refresh=refresh,
-                on_refresh_failure=policy,
+                on_refresh_failure=_source_policy(
+                    loc, profile_policy, on_refresh_failure
+                ),
                 failures=failures,
                 allow_fetch=allow_fetch,
                 lock_wait=lock_wait,
@@ -134,12 +136,30 @@ def profile_sources(
         _local(
             profile.source,
             refresh=refresh,
-            on_refresh_failure=policy,
+            on_refresh_failure=_source_policy(
+                profile.source, profile_policy, on_refresh_failure
+            ),
             failures=failures,
             allow_fetch=allow_fetch,
             lock_wait=lock_wait,
         )
     ]
+
+
+def _source_policy(
+    loc: SkillLocation, profile_policy: str, override: str | None
+) -> str:
+    """The refresh policy for one source: CLI flag, source setting, profile.
+
+    An explicit `--refresh-failure` applies to every source of this run, so CI
+    can be strict everywhere; otherwise a source's own setting beats the
+    profile's, and a local source simply follows the profile.
+    """
+    if override:
+        return normalize_refresh_policy(override)
+    if loc.on_refresh_failure:
+        return normalize_refresh_policy(loc.on_refresh_failure)
+    return profile_policy
 
 
 def _local(

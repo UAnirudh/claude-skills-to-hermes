@@ -1405,7 +1405,8 @@ def test_an_old_commit_is_reported_in_days(tmp_path):
     repo = make_repo(tmp_path)
     source = git_source(repo, subdir="skills")
     path = checkout(source)
-    stamp = f"{time.time() - 3 * 86400:.0f} +0000"
+    # An hour of slack: rounding the timestamp must not turn 3 days into 2.
+    stamp = f"{time.time() - (3 * 86400 + 3600):.0f} +0000"
     subprocess.run(
         [
             "git",
@@ -1464,6 +1465,164 @@ def test_a_profile_can_make_a_failed_refresh_an_error(tmp_path):
 
     # The stale checkout was left alone instead of converted behind our back.
     assert "New instructions." not in read_skill(target)
+
+
+def test_a_source_policy_round_trips_through_a_profile(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": "https://example.com/a.git",
+                "on_refresh_failure": "fail",
+            },
+            {"format": "claude-code", "git": "https://example.com/b.git"},
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    loaded = load_config(path)
+    assert loaded.profiles["default"].sources[0].on_refresh_failure == "fail"
+    assert loaded.profiles["default"].sources[1].on_refresh_failure is None
+
+    again = save_config(loaded, tmp_path / "again.yaml")
+    assert "on_refresh_failure: fail" in again.read_text(encoding="utf-8")
+    reloaded = load_config(again)
+    assert reloaded.profiles["default"].sources[0].on_refresh_failure == "fail"
+
+
+def test_a_bad_source_refresh_policy_is_rejected(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": "https://example.com/a.git",
+                "on_refresh_failure": "stop",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    with pytest.raises(ValueError, match="on_refresh_failure must be one of"):
+        load_config(path)
+
+
+def test_a_local_source_cannot_set_a_refresh_policy(tmp_path):
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "path": str(tmp_path / "src"),
+                "on_refresh_failure": "fail",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+
+    with pytest.raises(ValueError, match="git source"):
+        load_config(path)
+
+
+def test_a_source_policy_makes_its_own_refresh_failure_stop_the_run(tmp_path):
+    strict_repo = make_repo(tmp_path / "strict")
+    ok_repo = make_repo(tmp_path / "ok")
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": str(strict_repo),
+                "path": "skills",
+                "on_refresh_failure": "fail",
+            },
+            {"format": "claude-code", "git": str(ok_repo), "path": "skills"},
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+    profile = load_config(path).get_profile(None)
+    sync_profile(profile)
+    strict_repo.rename(tmp_path / "moved-away")
+
+    with pytest.raises(RemoteError, match="on_refresh_failure: fail"):
+        sync_profile(profile)
+
+
+def test_a_sources_warn_policy_overrides_a_strict_profile(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": str(repo),
+                "path": "skills",
+                "on_refresh_failure": "warn",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        on_refresh_failure="fail",
+    )
+    profile = load_config(path).get_profile(None)
+    sync_profile(profile)
+    repo.rename(tmp_path / "moved-away")
+    failures = []
+
+    results = sync_profile(profile, failures=failures)
+
+    assert failures and "Using the checkout" in failures[0].describe()
+    assert results
+
+
+def test_the_cli_refresh_policy_overrides_a_sources_own_policy(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": str(repo),
+                "path": "skills",
+                "on_refresh_failure": "fail",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=False,
+    )
+    sync_profile(load_config(path).get_profile(None))
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(
+        main, ["sync", "-c", str(path), "--refresh-failure", "warn"]
+    )
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Could not refresh" in printed
+
+
+def test_fetch_respects_a_sources_own_refresh_policy(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[
+            {
+                "format": "claude-code",
+                "git": str(repo),
+                "path": "skills",
+                "on_refresh_failure": "fail",
+            }
+        ],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+    )
+    sync_profile(load_config(path).get_profile(None))
+    repo.rename(tmp_path / "moved-away")
+
+    result = CliRunner().invoke(main, ["fetch", "-c", str(path), "--refresh"])
+
+    assert result.exit_code == 1, result.output
+    assert "Could not refresh" in result.output
 
 
 def test_the_refresh_policy_round_trips_through_a_profile(tmp_path):

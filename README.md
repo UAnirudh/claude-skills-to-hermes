@@ -300,7 +300,11 @@ is, so nothing is converted quietly from content the run could not update. Add `
 `--refresh-failure fail` to `sync` or `fetch`) to make that failure stop the run
 with exit status 1 instead; `warn`, the default, is what lets an offline machine
 still sync. CI should use `fail`: a warning can be missed, but a failed refresh
-then fails the job instead of converting a checkout that may be stale.
+then fails the job instead of converting a checkout that may be stale. One
+source in `sources:` can set its own `on_refresh_failure:` when it needs other
+rules than the rest of the profile; a `--refresh-failure` flag overrides both
+the source setting and the profile setting for every source of that run. A
+local directory source cannot set it, because it never refreshes.
 A run that must not touch the network can pass `--offline` to `sync`,
 `fetch` or `watch`: the checkouts already in the cache are read as they are,
 and a repository that was never fetched is an error naming

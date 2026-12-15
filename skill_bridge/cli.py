@@ -2436,10 +2436,10 @@ def fetch_cmd(
         console.print(f"[dim]Profile '{escape(prof.name)}' has no git sources.[/dim]")
         return
 
-    policy = refresh_failure or prof.on_refresh_failure
     failures: list[RefreshFailure] = []
     for loc in git_locs:
         assert loc.git is not None
+        policy = refresh_failure or loc.on_refresh_failure or prof.on_refresh_failure
         try:
             path = checkout(
                 loc.git,

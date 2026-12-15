@@ -26,6 +26,10 @@ class SkillLocation:
     #: Set on a source that lives in git. `path` is a placeholder until the
     #: checkout happens: `sync.profile_sources` fills in where it landed.
     git: GitSource | None = None
+    #: What a failed refresh of this source does: ``warn`` or ``fail``. None
+    #: follows the profile's setting, so only the source that needs stricter
+    #: rules than the rest can set it.
+    on_refresh_failure: str | None = None
 
     @classmethod
     def from_dict(
@@ -34,6 +38,7 @@ class SkillLocation:
         if isinstance(data, str):
             data = {"format": data}
         fmt = AgentFormat.from_string(str(data["format"]))
+        raw_policy = data.get("on_refresh_failure")
         if data.get("git"):
             # A git source is read through its checkout in the cache, so there
             # is no directory to resolve here: cloning while parsing would make
@@ -50,6 +55,15 @@ class SkillLocation:
                     token_env=data.get("token_env"),
                     token_user=data.get("token_user"),
                 ),
+                on_refresh_failure=(
+                    normalize_refresh_policy(raw_policy)
+                    if raw_policy is not None
+                    else None
+                ),
+            )
+        if raw_policy is not None:
+            raise ValueError(
+                "on_refresh_failure applies to a git source, not a local directory"
             )
         scope = str(data.get("scope", "custom" if data.get("path") else "global"))
         path_raw = data.get("path")
@@ -353,6 +367,8 @@ def config_to_dict(config: BridgeConfig, *, base: Path | None = None) -> dict[st
                 d["token_env"] = loc.git.token_env
             if loc.git.token_user:
                 d["token_user"] = loc.git.token_user
+            if loc.on_refresh_failure:
+                d["on_refresh_failure"] = loc.on_refresh_failure
             return d
         if loc.scope != "global":
             d["scope"] = loc.scope
