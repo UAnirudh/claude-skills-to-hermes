@@ -26,6 +26,7 @@ from skill_bridge.doctor import (
     OUTDATED,
     REPORT_VERSION,
     STALE,
+    UNREADABLE,
     DoctorReport,
     FileDifference,
     Finding,
@@ -119,6 +120,7 @@ def full_report() -> DoctorReport:
     report = DoctorReport(checked=4)
     for kind, name in (
         (STALE, "gone"),
+        (UNREADABLE, "unreadable"),
         (OUT_OF_SYNC, "stale"),
         (EDITED, "edited"),
         (CONFLICTED, "conflicted"),
@@ -165,6 +167,7 @@ def test_the_schema_names_every_finding_kind():
 
     assert kinds["enum"] == [
         STALE,
+        UNREADABLE,
         OUT_OF_SYNC,
         EDITED,
         CONFLICTED,
@@ -177,6 +180,7 @@ def test_the_schema_names_every_finding_kind():
     assert counts["required"] == [STALE, OUT_OF_SYNC, EDITED, LOSSY]
     assert counts["properties"][OUTDATED] == {"type": "integer", "minimum": 0}
     assert counts["properties"][CONFLICTED] == {"type": "integer", "minimum": 0}
+    assert counts["properties"][UNREADABLE] == {"type": "integer", "minimum": 0}
 
 
 def test_schema_needs_no_profile_and_prints_only_json(tmp_path, monkeypatch):

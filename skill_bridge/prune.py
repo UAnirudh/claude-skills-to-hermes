@@ -143,7 +143,10 @@ def source_disappeared(skill_dir: Path) -> str | None:
     try:
         name = load_skill(source).name
     except (OSError, ValueError):
-        return "source skill is unreadable"
+        # The source exists but cannot be read. That is not proof it was
+        # deleted, and deleting the copy would lose the only readable version
+        # of it: leave the copy for a person to look at.
+        return None
     if slugify_name(name) != slugify_name(skill_dir.name):
         return f"source skill was renamed to '{slugify_name(name)}'"
     return None

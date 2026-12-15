@@ -58,6 +58,9 @@ EDITED = "edited"
 LOSSY = "lossy"
 #: Written by a different, older skill-bridge than the one running.
 OUTDATED = "outdated"
+#: A copy whose source exists but cannot be read, so nothing can be compared.
+#: Not stale: deleting the copy would lose the only readable version of it.
+UNREADABLE = "unreadable"
 #: A copy a merge left holding `<<<<<<<` markers somebody has to resolve.
 CONFLICTED = "conflicted"
 
@@ -72,7 +75,7 @@ FIXABLE_KINDS = (STALE, OUT_OF_SYNC)
 #: Findings that mean the installed copies are not what the sources say, and
 #: so fail `--strict`. EDITED and CONFLICTED belong here because they need a
 #: human decision, not because a command should resolve them.
-DRIFT_KINDS = (STALE, OUT_OF_SYNC, EDITED, CONFLICTED)
+DRIFT_KINDS = (STALE, OUT_OF_SYNC, EDITED, CONFLICTED, UNREADABLE)
 
 
 @dataclass(frozen=True)
@@ -382,9 +385,21 @@ class _Pass:
 
         try:
             bundle = load_skill(source)
-        except (OSError, ValueError):
-            bundle = None
-        lost = lossy_fields(bundle.frontmatter, target) if bundle is not None else []
+        except (OSError, ValueError) as exc:
+            # The source is there but cannot be parsed. That is a problem with
+            # the source, not proof the copy is stale, so `--fix` must not
+            # delete the copy: report it and leave both alone.
+            report.findings.append(
+                Finding(
+                    UNREADABLE,
+                    skill_dir.name,
+                    target,
+                    skill_dir,
+                    f"source cannot be read ({exc}); the copy was left alone",
+                )
+            )
+            return
+        lost = lossy_fields(bundle.frontmatter, target)
 
         conflicts = conflict_files(skill_dir)
         if conflicts:
@@ -582,6 +597,7 @@ def report_schema() -> dict[str, object]:
                 for kind in (
                     UNFETCHED,
                     STALE,
+                    UNREADABLE,
                     OUT_OF_SYNC,
                     EDITED,
                     CONFLICTED,
@@ -647,6 +663,7 @@ def report_schema() -> dict[str, object]:
                         "kind": {
                             "enum": [
                                 STALE,
+                                UNREADABLE,
                                 OUT_OF_SYNC,
                                 EDITED,
                                 CONFLICTED,
@@ -730,6 +747,7 @@ def _counts(report: DoctorReport) -> dict[str, int]:
         for kind in (
             UNFETCHED,
             STALE,
+            UNREADABLE,
             OUT_OF_SYNC,
             EDITED,
             CONFLICTED,
@@ -788,6 +806,7 @@ def profiles_to_dict(
         for kind in (
             UNFETCHED,
             STALE,
+            UNREADABLE,
             OUT_OF_SYNC,
             EDITED,
             CONFLICTED,

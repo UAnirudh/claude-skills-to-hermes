@@ -771,6 +771,31 @@ def _refused_copy(
     ]
 
 
+def _unreadable_copy(
+    skill_dir: Path, profile: SyncProfile, error: Exception
+) -> list[ConversionResult]:
+    """Report a copy that cannot be read, without writing anything anywhere.
+
+    A malformed ``SKILL.md`` is one skill's problem, not the whole run's: the
+    other skills still sync, and the result names the file to fix instead of
+    ending in a traceback.
+    """
+    if not profile.targets:
+        return []
+    slug = slugify_name(skill_dir.name)
+    target = profile.targets[0]
+    return [
+        ConversionResult(
+            source=skill_dir,
+            target_format=target.format,
+            output_dir=target.path / slug,
+            skill_name=slug,
+            warnings=[f"'{slug}' could not be read ({error}) and was not synced"],
+            skipped=True,
+        )
+    ]
+
+
 def collect_source_entries(
     sources: list[SkillLocation],
     *,
@@ -1133,7 +1158,10 @@ def sync_changed_skill(
     exactly what sync wrote, and the edit it dropped would look untouched.
     """
     note = _edited_copies_note(profile, skill_dir)
-    results = sync_skill_from(profile, location, skill_dir)
+    try:
+        results = sync_skill_from(profile, location, skill_dir)
+    except (OSError, ValueError) as exc:
+        return _unreadable_copy(skill_dir, profile, exc)
     if note and results and not results[0].skipped:
         results[0].warnings.append(note)
     return results
@@ -1234,15 +1262,19 @@ def sync_profile(
 
         results: list[ConversionResult] = []
         for entry in entries:
-            if dry_run:
-                produced = _planned_results(profile, entry)
-            else:
-                produced = sync_skill_from(
-                    profile,
-                    entry.location,
-                    entry.skill_dir,
-                    provenance=entry.provenance,
-                )
+            try:
+                if dry_run:
+                    produced = _planned_results(profile, entry)
+                else:
+                    produced = sync_skill_from(
+                        profile,
+                        entry.location,
+                        entry.skill_dir,
+                        provenance=entry.provenance,
+                    )
+            except (OSError, ValueError) as exc:
+                # One unreadable skill must not stop the rest of the profile.
+                produced = _unreadable_copy(entry.skill_dir, profile, exc)
             note = notes.get(os.path.realpath(entry.skill_dir))
             if note and produced:
                 # Once per skill, not once per target: it describes the choice.

@@ -329,8 +329,8 @@ and a repository that was never fetched is an error naming
 sources out and prints where each one landed, which is the copy a run reads
 (`--refresh` fetches current commits first).
 
-A refresh also drops the remote branches the repository deleted, and the local
-branch a clone made from one. A profile on a branch that is gone fails with the
+A refresh also drops the remote branches and tags the repository deleted, and
+the local branch a clone made from one. A profile on a branch that is gone fails with the
 ref named instead of converting the last content that branch had, and that
 failure is not the `on_refresh_failure` fallback: the remote answered, so the
 run stops whatever policy the profile sets.
@@ -394,6 +394,10 @@ target harness cannot express (parked in
 A copy a merge left holding `<<<<<<<` markers is reported as `conflicted`, with
 the file and line to resolve: those markers were written by skill-bridge and
 fingerprinted with the copy, so the drift checks alone would never mention them.
+A source that exists but cannot be read — a `SKILL.md` with invalid YAML, or one
+that is not UTF-8 — is reported as `unreadable`: the copy is left alone, because
+deleting it would lose the only readable version, and `--strict` fails until the
+source is fixed.
 Resolve them in the copy and `skill-bridge accept` records the result; `--fix`
 leaves a conflicted copy alone rather than refreshing over the decision.
 `doctor --strict` exits 1 for the first two — the drift a command can fix — and
@@ -619,6 +623,10 @@ and warns when that copy is hand-written or was edited by hand since it was
 converted, which a run needs `--force` to replace. `reverse --dry-run` and
 `batch --dry-run` report the same list for their own destinations, so the copy
 a real run would refuse is named before anything is written.
+
+A skill whose `SKILL.md` cannot be read is reported by name, never as a
+traceback: `validate` lists it as a finding, `convert` skips it and exits 1, and
+`sync` skips it with a warning while the other skills still sync.
 
 A run replaces a copy already there only when Skill Bridge wrote it itself and
 nobody edited it since — a refresh. A hand-written skill, or a copy whose

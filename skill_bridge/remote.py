@@ -705,8 +705,20 @@ def _refresh(git: GitSource, dest: Path) -> None:
     profile on that ref goes on converting content the repository no longer
     has instead of reporting the ref as unknown.
     """
+    # `--prune` drops remote branches but not tags, so a tag the repository
+    # deleted kept resolving and a profile on it went on converting content
+    # that is gone. `--prune-tags` deletes the local tags the remote no longer
+    # has, which makes the ref check below report the tag as unknown.
     _run(
-        ["fetch", "--quiet", "--prune", "--tags", "--force", "origin"],
+        [
+            "fetch",
+            "--quiet",
+            "--prune",
+            "--prune-tags",
+            "--tags",
+            "--force",
+            "origin",
+        ],
         cwd=dest,
         auth=git,
     )

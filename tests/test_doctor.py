@@ -24,6 +24,7 @@ from skill_bridge.doctor import (
     LOSSY,
     OUT_OF_SYNC,
     STALE,
+    UNREADABLE,
     diagnose,
 )
 from skill_bridge.models import AgentFormat
@@ -112,6 +113,31 @@ def test_doctor_reports_a_stale_copy_and_strict_fails(tmp_path):
     reported = CliRunner().invoke(main, ["doctor", "--config", str(config)])
     assert reported.exit_code == 0, reported.output
     assert "Source gone" in reported.output
+
+    strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
+    assert strict.exit_code == 1, strict.output
+
+
+def test_an_unreadable_source_is_reported_and_never_deleted(tmp_path):
+    """A parse error in the source must not look like a deleted source."""
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    skill = write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    report = diagnose(hermes(target))
+
+    assert [finding.kind for finding in report.findings] == [UNREADABLE]
+    assert report.drift == report.findings
+
+    fixed = CliRunner().invoke(main, ["doctor", "--config", str(config), "--fix"])
+
+    assert fixed.exit_code == 0, fixed.output
+    assert "Source cannot be read" in fixed.output
+    assert (target / "demo" / "SKILL.md").is_file()
 
     strict = CliRunner().invoke(main, ["doctor", "--config", str(config), "--strict"])
     assert strict.exit_code == 1, strict.output
@@ -503,6 +529,7 @@ def test_json_output_carries_the_findings_and_the_strict_exit_code(tmp_path):
     assert payload["counts"] == {
         "unfetched": 0,
         "stale": 0,
+        "unreadable": 0,
         "out-of-sync": 1,
         "edited": 1,
         "conflicted": 0,

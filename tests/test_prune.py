@@ -211,6 +211,23 @@ def test_a_reappearing_source_is_imported_again(tmp_path):
     assert source_disappeared(target / "demo") is None
 
 
+def test_an_unreadable_source_keeps_its_copy(tmp_path):
+    """A source that cannot be parsed is not proof the source was deleted."""
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    skill = write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    assert source_disappeared(target / "demo") is None
+    outcome = run_prune(config_path=config)
+
+    assert outcome.removed == []
+    assert (target / "demo" / "SKILL.md").is_file()
+
+
 def test_uninstall_removes_generated_copies_and_keeps_native_ones(tmp_path):
     source, target = tmp_path / "src", tmp_path / "tgt"
     write_skill(source, "demo")

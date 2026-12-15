@@ -128,7 +128,17 @@ def copy_skill_tree(
                 if target.exists():
                     shutil.rmtree(target)
                 target.mkdir(parents=True, exist_ok=True)
-                pending.append((item, target, f"{shown}/", child_ancestors))
+                # Remember every directory entered, not only the ones reached
+                # through a link: `sub/link -> sub` is a loop on the first hop,
+                # and without `sub` here it was followed once before the link
+                # inside it was refused.
+                try:
+                    entered = item.resolve(strict=True)
+                except OSError:
+                    entered = item
+                pending.append(
+                    (item, target, f"{shown}/", child_ancestors + (entered,))
+                )
             else:
                 shutil.copy2(item, target)
     return warnings

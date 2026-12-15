@@ -62,6 +62,7 @@ from skill_bridge.doctor import (
     OUTDATED,
     STALE,
     UNFETCHED,
+    UNREADABLE,
     DoctorReport,
     RepairResult,
     accept_edits,
@@ -263,6 +264,12 @@ DOCTOR_SECTIONS = (
     ),
     (STALE, "Source gone", "skill-bridge sync --prune removes these", "red"),
     (
+        UNREADABLE,
+        "Source cannot be read",
+        "fix the source's SKILL.md; --fix leaves these copies alone",
+        "bright_red",
+    ),
+    (
         CONFLICTED,
         "Unresolved merge conflicts",
         "edit the markers out, then skill-bridge accept",
@@ -299,6 +306,7 @@ def _print_doctor(report: DoctorReport) -> None:
                 f"[dim]{escape(finding.detail)}[/dim]"
             )
     unfetched = len(report.of_kind(UNFETCHED))
+    unreadable = len(report.of_kind(UNREADABLE))
     stale = len(report.of_kind(STALE))
     conflicted = len(report.of_kind(CONFLICTED))
     behind = len(report.of_kind(OUT_OF_SYNC))
@@ -322,6 +330,10 @@ def _print_doctor(report: DoctorReport) -> None:
         # Named only when it happened, like `not fetched`: a merge conflict is
         # rare enough that a zero about it is noise on every other run.
         parts.insert(0, f"{conflicted} conflicted")
+    if unreadable:
+        # Named only when it happened, like `not fetched`: an unreadable source
+        # is rare enough that a zero about it is noise on every other run.
+        parts.insert(0, f"{unreadable} unreadable")
     if unfetched:
         # Named only when it happened: a machine that has every checkout does
         # not need a zero about a state it is not in.
@@ -1486,7 +1498,11 @@ def adopt_cmd(
 @click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
 def inspect_cmd(source: Path) -> None:
     """Show parsed metadata for a skill directory."""
-    bundle = load_skill(source)
+    try:
+        bundle = load_skill(source)
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
     console.print(f"[bold]Name:[/bold] {escape(bundle.name)}")
     console.print(f"[bold]Description:[/bold] {escape(bundle.description[:200])}...")
     console.print(f"[bold]Detected source:[/bold] {escape(str(bundle.source_format))}")
@@ -1571,7 +1587,30 @@ def validate_cmd(
     failed = 0
     findings: list[dict[str, object]] = []
     for skill_dir in skill_dirs:
-        bundle = load_skill(skill_dir)
+        try:
+            bundle = load_skill(skill_dir)
+        except (OSError, ValueError) as exc:
+            # One unreadable skill is a finding about that copy, not a reason
+            # to stop checking the rest of the tree.
+            path_one, line = checks.locate(skill_dir, "parse")
+            findings.append(
+                checks.finding(
+                    level=checks.ERROR,
+                    rule="parse",
+                    skill=skill_dir.name,
+                    target=target.value if target else None,
+                    path=skill_dir,
+                    file=path_one,
+                    line=line,
+                    message=str(exc),
+                )
+            )
+            invalid += 1
+            failed += 1
+            if not as_json:
+                where = "" if one else f"{escape(skill_dir.name)}: "
+                console.print(f"[red]ERROR[/] {where}parse: {escape(str(exc))}")
+            continue
         report = validate_skill(bundle)
         where = "" if one else f"{escape(skill_dir.name)}: "
         if report.ok and not report.warnings():
@@ -1943,11 +1982,17 @@ def convert_cmd(
     # would replace the first without a word; --force cannot pick one of them,
     # so the run refuses instead of losing one silently. A dry run refuses it
     # too: listing both would say the tree is fine when a run writes neither.
-    clashes = [
-        clash
-        for _fmt, fmt_out in placements
-        for clash in duplicate_destinations(skill_dirs, fmt_out)
-    ]
+    try:
+        clashes = [
+            clash
+            for _fmt, fmt_out in placements
+            for clash in duplicate_destinations(skill_dirs, fmt_out)
+        ]
+    except (OSError, ValueError) as exc:
+        # A skill that cannot be read stops the run before anything is written,
+        # with the file named instead of a traceback.
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
     if clashes:
         _print_refusals(DuplicateDestinationsError(clashes))
         raise SystemExit(1)
@@ -1956,26 +2001,31 @@ def convert_cmd(
         # Every destination before any of them is written: refusing only when
         # the offending skill is reached would leave the ones before it
         # converted and every skill after it untouched.
-        refusals = [
-            existing
-            for _fmt, fmt_out in placements
-            for existing in preflight_existing(skill_dirs, fmt_out)
-        ]
+        try:
+            refusals = [
+                existing
+                for _fmt, fmt_out in placements
+                for existing in preflight_existing(skill_dirs, fmt_out)
+            ]
+        except (OSError, ValueError) as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
         if refusals:
             _print_refusals(ExistingCopiesError(refusals))
             raise SystemExit(1)
 
     total = 0
     files = 0
+    failed = 0
 
     for fmt, fmt_out in placements:
         for skill_dir in skill_dirs:
-            if dry_run:
-                plan = plan_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
-                total += 1
-                files += _print_plan(plan, force=force)
-                continue
             try:
+                if dry_run:
+                    plan = plan_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
+                    total += 1
+                    files += _print_plan(plan, force=force)
+                    continue
                 result = convert_skill(
                     skill_dir,
                     fmt,
@@ -1986,6 +2036,13 @@ def convert_cmd(
             except ExistingCopyError as exc:
                 console.print(f"[red]{escape(str(exc))}[/red]")
                 raise SystemExit(1) from exc
+            except (OSError, ValueError) as exc:
+                # One unreadable skill is reported and the rest still convert.
+                console.print(
+                    f"[red]Skipped {escape(skill_dir.name)}: {escape(str(exc))}[/red]"
+                )
+                failed += 1
+                continue
             total += 1
             console.print(
                 f"{OK} {escape(result.skill_name)} {ARROW} {fmt.value} "
@@ -1998,6 +2055,8 @@ def convert_cmd(
             for w in result.warnings:
                 _print_warning(w)
 
+    if failed:
+        raise SystemExit(1)
     if dry_run:
         console.print(
             f"\n[bold]Would write {files} file(s) in {total} skill(s)[/bold] "
@@ -2118,6 +2177,9 @@ def reverse_cmd(
         except DuplicateDestinationsError as exc:
             _print_refusals(exc)
             raise SystemExit(1) from exc
+        except (OSError, ValueError) as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
         _print_dry_run(plans, force=force)
         return
 
@@ -2148,6 +2210,9 @@ def reverse_cmd(
         DuplicateDestinationsError,
     ) as exc:
         _print_refusals(exc)
+        raise SystemExit(1) from exc
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
 
     _print_results(results)
@@ -2423,6 +2488,10 @@ def _sync_one(
             _sync_error(str(exc), as_json)
         _print_refusals(exc)
         raise SystemExit(1) from exc
+    except ValueError as exc:
+        # A skill that cannot be read is a message, not a traceback. It is not
+        # "nothing to import": pruning must not run on a run that failed.
+        _sync_error(str(exc), as_json)
     except (FileNotFoundError, RemoteError) as exc:
         if not prune or isinstance(exc, RemoteError):
             _sync_error(str(exc), as_json)
@@ -2874,6 +2943,9 @@ def batch_cmd(
         except DuplicateDestinationsError as exc:
             _print_refusals(exc)
             raise SystemExit(1) from exc
+        except (OSError, ValueError) as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
         _print_dry_run(plans, force=force)
         return
 
@@ -2887,6 +2959,9 @@ def batch_cmd(
         DuplicateDestinationsError,
     ) as exc:
         _print_refusals(exc)
+        raise SystemExit(1) from exc
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise SystemExit(1) from exc
     _print_results(results)
     console.print(f"\n[bold]Done:[/bold] {len(results)} conversions")

@@ -37,7 +37,14 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text.lstrip("\ufeff")
     raw_yaml = match.group(1)
     body = text[match.end() :]
-    data = yaml.safe_load(raw_yaml) or {}
+    try:
+        data = yaml.safe_load(raw_yaml) or {}
+    except yaml.YAMLError as exc:
+        # One error type for every unreadable skill: callers already report a
+        # ValueError as "this skill cannot be read", and a YAML parser error
+        # escaping as itself made them all crash with a traceback instead.
+        detail = " ".join(str(exc).split())
+        raise ValueError(f"frontmatter is not valid YAML: {detail}") from exc
     if not isinstance(data, dict):
         # A malformed file, not a bad argument: callers report a ValueError
         # from a file the same way they report unreadable YAML.
@@ -121,8 +128,16 @@ def load_skill(skill_dir: Path) -> SkillBundle:
             "skill folder"
         )
 
-    text = skill_md.read_text(encoding="utf-8")
-    frontmatter, body = parse_frontmatter(text)
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{skill_md} is not valid UTF-8") from exc
+    try:
+        frontmatter, body = parse_frontmatter(text)
+    except ValueError as exc:
+        # Name the file: a tree can hold many skills, and the message is what
+        # tells the reader which one to fix.
+        raise ValueError(f"{skill_md}: {exc}") from exc
 
     name = str(frontmatter.get("name") or skill_dir.name).strip()
     description = str(frontmatter.get("description") or "").strip()

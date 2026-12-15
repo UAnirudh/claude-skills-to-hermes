@@ -916,6 +916,47 @@ def test_a_link_inside_the_skill_is_copied_and_a_broken_link_is_named(tmp_path):
     assert "broken.md" in "\n".join(result.warnings)
 
 
+def test_a_skill_md_that_is_not_valid_yaml_is_a_value_error(tmp_path):
+    skill = tmp_path / "broken"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n\n# Broken\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="not valid YAML"):
+        load_skill(skill)
+
+
+def test_a_skill_md_that_is_not_utf8_is_a_value_error(tmp_path):
+    skill = tmp_path / "binary"
+    skill.mkdir()
+    (skill / "SKILL.md").write_bytes(b"---\nname: binary\n---\n\xff\xfe")
+
+    with pytest.raises(ValueError, match="not valid UTF-8"):
+        load_skill(skill)
+
+
+def test_a_directory_link_to_its_own_folder_is_skipped(tmp_path):
+    """`sub/link -> sub` is a loop on the first hop, not the second."""
+    skill = tmp_path / "loop"
+    (skill / "sub").mkdir(parents=True)
+    (skill / "sub" / "a.txt").write_text("A\n", encoding="utf-8")
+    (skill / "SKILL.md").write_text(
+        "---\nname: loop\ndescription: A skill with a looping link\n---\n\n# Loop\n",
+        encoding="utf-8",
+    )
+    try:
+        (skill / "sub" / "link").symlink_to(skill / "sub")
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+
+    result = convert_skill(skill, AgentFormat.HERMES, tmp_path / "tgt")
+
+    assert (result.output_dir / "sub" / "a.txt").is_file()
+    assert not (result.output_dir / "sub" / "link").exists()
+    assert "sub/link" in "\n".join(result.warnings)
+
+
 def test_a_skill_md_link_outside_the_skill_is_refused(tmp_path):
     outside = tmp_path / "outside.md"
     outside.write_text(

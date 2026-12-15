@@ -352,6 +352,21 @@ def test_a_refresh_drops_a_deleted_branch_the_clone_had_checked_out(tmp_path):
     assert not has_ref(path.parent, "next")
 
 
+def test_a_refresh_drops_a_tag_the_repository_deleted(tmp_path):
+    """`fetch --prune` drops branches but not tags, so a deleted tag survived."""
+    repo = make_repo(tmp_path)
+    git(repo, "tag", "v1")
+    source = git_source(repo, ref="v1", subdir="skills")
+    path = checkout(source)
+    assert has_ref(path.parent, "v1")
+
+    git(repo, "tag", "-d", "v1")
+
+    with pytest.raises(RemoteError, match="not a branch, tag or commit"):
+        checkout(source, refresh=True)
+    assert not has_ref(path.parent, "v1")
+
+
 def test_a_commit_ref_can_be_read(tmp_path):
     repo = make_repo(tmp_path)
     first = subprocess.run(

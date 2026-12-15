@@ -930,3 +930,62 @@ def test_sync_prune_fails_on_a_named_skill_when_auto_finds_no_source(tmp_path, h
     # Without a name, a prune run still succeeds when there is nothing to import.
     plain = run("sync", "--config", str(config), "--prune")
     assert plain.exit_code == 0
+
+
+def test_inspect_reports_a_skill_it_cannot_read(tmp_path):
+    skill = write_skill(tmp_path / "src", "demo")
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    result = run("inspect", str(skill))
+
+    assert result.exit_code == 1
+    assert "not valid YAML" in " ".join(result.output.split())
+
+
+def test_validate_reports_an_unreadable_skill_as_a_finding(tmp_path):
+    skill = write_skill(tmp_path / "src", "demo")
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    result = run("validate", str(skill), "--json")
+
+    assert result.exit_code == 1
+    document = json.loads(result.output)
+    assert document["failed"] == 1
+    assert document["findings"][0]["rule"] == "parse"
+    assert "not valid YAML" in document["findings"][0]["message"]
+
+
+def test_convert_reports_an_unreadable_skill_without_a_traceback(tmp_path):
+    skill = write_skill(tmp_path / "src", "demo")
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    result = run("convert", str(skill), "--to", "hermes", "-o", str(tmp_path / "out"))
+
+    assert result.exit_code == 1
+    assert "not valid YAML" in " ".join(result.output.split())
+    assert not (tmp_path / "out" / "demo").exists()
+
+
+def test_sync_reports_an_unreadable_source_without_a_traceback(tmp_path):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    skill = write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    (skill / "SKILL.md").write_text(
+        "---\ndescription: [unclosed\n---\n", encoding="utf-8"
+    )
+
+    result = run("sync", "--config", str(config))
+
+    # One unreadable skill is reported and skipped; the run itself succeeds,
+    # as it does for a copy a merge left conflicted. `doctor --strict` is the
+    # gate that fails on it.
+    assert result.exit_code == 0, result.output
+    assert "not valid YAML" in " ".join(result.output.split())
+    assert "was not synced" in " ".join(result.output.split())
+    assert not (target / "demo").exists()
