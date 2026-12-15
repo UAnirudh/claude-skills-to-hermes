@@ -902,3 +902,31 @@ def test_sync_prune_still_removes_a_named_skill_that_disappeared(tmp_path, home)
     assert result.exit_code == 0, result.output
     assert not (target / "demo").exists()
     assert (target / "kept" / "SKILL.md").is_file()
+
+
+def test_sync_prune_fails_on_a_named_skill_when_auto_finds_no_source(tmp_path, home):
+    target = tmp_path / "tgt"
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "sources": "auto",
+                        "targets": [{"format": "hermes", "path": str(target)}],
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    named = run("sync", "--config", str(config), "--skill", "demo", "--prune")
+    assert named.exit_code == 1
+    assert "No source harness found" in " ".join(named.output.split())
+
+    # Without a name, a prune run still succeeds when there is nothing to import.
+    plain = run("sync", "--config", str(config), "--prune")
+    assert plain.exit_code == 0

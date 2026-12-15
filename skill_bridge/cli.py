@@ -2428,9 +2428,10 @@ def _sync_one(
             _sync_error(str(exc), as_json)
         # Nothing left to import is exactly when pruning matters most.
         warning = str(exc)
-        if skill_name is not None and str(exc).startswith("Skill '"):
-            # A name given with --skill that no source holds may be a typo.
-            # Pruning decides below whether the name matched a stale copy.
+        if skill_name is not None:
+            # A name given with --skill that no source holds may be a typo, or
+            # its whole source directory may be gone. Pruning decides below
+            # whether the name matched a stale copy.
             missing_skill = exc
         if not as_json:
             console.print(f"{WARN} {escape(warning)}")
