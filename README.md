@@ -313,7 +313,8 @@ checkout still reads the old way for them until the next sync writes it.
 
 `sync` fetches the configured ref
 before it reads, so a push reaches the harnesses on the next run; `watch` keeps
-reading the checkout it already has rather than fetching on every file event. A
+reading the checkout it already has rather than fetching on every file event
+(pass `--fetch-interval` to fetch on a timer). A
 fetch that fails — a laptop offline, a remote that is down — keeps the last
 checkout, and the run prints which repository it could not refresh and which
 checkout it read instead, with the checkout's commit and how old that commit
@@ -566,6 +567,14 @@ already has. `watch --offline` turns the clone off too: an existing checkout is
 watched as it stands, and a missing one stops the start with a message naming
 `skill-bridge fetch`.
 
+`watch --fetch-interval SECONDS` turns periodic fetching on: every SECONDS it
+fetches each git source, and when a checkout moves to a new commit it runs a
+sync and prints which repository and commit arrived. A timer tick with no new
+commit syncs nothing. A fetch that fails is reported as `Fetch failed` and the
+watch keeps running. The default stays offline: `watch` does not fetch unless
+you pass the option, and `--offline` and `--fetch-interval` cannot be used
+together.
+
 `watch --merge` runs every change through the same three-way merge as
 `sync --merge`: the skill that changed is combined with the other harnesses'
 edited copies instead of the changed copy simply overwriting them, and a lone
@@ -661,7 +670,7 @@ skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harnes
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
-skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge] [--offline]
+skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge] [--offline] [--fetch-interval SECONDS]
 skill-bridge batch <root> --all-agents | --to <format> [--dry-run] [--force]
 skill-bridge paths <format> [--scope global|project|both]
 ```

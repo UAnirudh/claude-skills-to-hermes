@@ -2860,20 +2860,35 @@ def fetch_cmd(
     is_flag=True,
     help="Use the checkouts already in the cache; never clone or fetch",
 )
+@click.option(
+    "--fetch-interval",
+    type=float,
+    default=None,
+    metavar="SECONDS",
+    help="Fetch git sources every SECONDS and sync on a new commit",
+)
 def watch_cmd(
     profile: str | None,
     config: Path | None,
     debounce: float,
     merge: bool,
     offline: bool,
+    fetch_interval: float | None,
 ) -> None:
     """Watch source skills and re-sync to targets on change (Ctrl+C to stop).
 
     `watch` never fetches an existing git checkout, but it does clone one the
     cache does not have yet; that is said before the clone starts. `--offline`
     turns the clone off too: an existing checkout is read as it stands and a
-    missing one is an error naming `skill-bridge fetch`.
+    missing one is an error naming `skill-bridge fetch`. `--fetch-interval
+    SECONDS` turns periodic fetching on: every SECONDS each git source is
+    fetched, and a sync runs when it moves to a new commit.
     """
+    if fetch_interval is not None:
+        if offline:
+            raise click.UsageError("Use --fetch-interval or --offline, not both")
+        if fetch_interval <= 0:
+            raise click.UsageError("--fetch-interval must be greater than 0")
     try:
         cfg = load_config(config)
         prof = cfg.get_profile(profile)
@@ -2889,9 +2904,14 @@ def watch_cmd(
         assert location.git is not None
         dest = checkout_dir(location.git).resolve()
         if (dest / ".git").is_dir():
+            note = (
+                f"(fetching every {fetch_interval:g}s)"
+                if fetch_interval is not None
+                else "(watch does not fetch)"
+            )
             console.print(
                 f"[dim]Using checkout[/dim] {escape(location.git.label)}: "
-                f"{escape(str(dest))} [dim](watch does not fetch)[/dim]"
+                f"{escape(str(dest))} [dim]{note}[/dim]"
             )
         elif not offline:
             console.print(
@@ -2922,6 +2942,8 @@ def watch_cmd(
     )
     if merge:
         console.print("[bold]Edits:[/bold] merged across harnesses")
+    if fetch_interval is not None:
+        console.print(f"[bold]Git fetch:[/bold] every {fetch_interval:g}s")
     console.print("Press Ctrl+C to stop.\n")
 
     def on_sync(reason, results):
@@ -2930,6 +2952,9 @@ def watch_cmd(
 
     def on_error(exc):
         console.print(f"[red]Sync failed:[/red] {escape(str(exc))}")
+
+    def on_fetch_error(exc):
+        console.print(f"[red]Fetch failed:[/red] {escape(str(exc))}")
 
     def on_prune(removed):
         for item in removed:
@@ -2947,8 +2972,10 @@ def watch_cmd(
             on_sync=on_sync,
             on_error=on_error,
             on_prune=on_prune,
+            on_fetch_error=on_fetch_error,
             merge=merge,
             allow_fetch=not offline,
+            fetch_interval=fetch_interval,
         )
     except (ImportError, RuntimeError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")

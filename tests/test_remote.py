@@ -25,7 +25,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from skill_bridge import cache, remote
+from skill_bridge import cache, remote, watch
 from skill_bridge.cache import CACHE_ENV, cache_root
 from skill_bridge.cli import main
 from skill_bridge.config import (
@@ -2103,6 +2103,233 @@ def test_watch_explains_a_repository_it_cannot_check_out(tmp_path):
     assert result.exit_code == 1, result.output
     assert "git clone failed" in result.output
     assert "Traceback" not in result.output
+
+
+# --- fetching git sources on a watch timer ---------------------------------
+
+
+def git_watch_profile(tmp_path: Path, repo: Path) -> tuple[SyncProfile, Path]:
+    """A profile watching ``repo`` through a checkout in the cache."""
+    source = git_source(repo, subdir="skills")
+    out = tmp_path / "out"
+    profile = SyncProfile(
+        name="default",
+        source=SkillLocation(
+            format=AgentFormat.CLAUDE_CODE, path=Path("/nowhere"), git=source
+        ),
+        targets=[SkillLocation(format=AgentFormat.HERMES, path=out)],
+    )
+    return profile, out
+
+
+class _FakeObserver:
+    def __init__(self) -> None:
+        self.scheduled: list[str] = []
+        self.stopped = False
+        self.joined = False
+
+    def schedule(self, handler, path, recursive=False):
+        self.scheduled.append(path)
+        return path
+
+    def unschedule(self, watch) -> None:
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def join(self) -> None:
+        self.joined = True
+
+    def is_alive(self) -> bool:
+        return True
+
+
+class _FakeEventHandler:
+    pass
+
+
+def test_watch_sync_reads_the_checkout_without_fetching_by_default(tmp_path):
+    """The default watch stays offline: a new commit is not fetched."""
+    repo = make_repo(tmp_path)
+    checkout(git_source(repo, subdir="skills"))
+    commit_change(repo, "Upstream work that watch must not fetch.")
+    profile, out = git_watch_profile(tmp_path, repo)
+
+    handler = SkillWatchHandler(profile, debounce_seconds=0.0)
+    handler.trigger("change", force=True)
+
+    assert handler.last_error is None
+    synced = (out / "code-review" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Read the diff." in synced
+    assert "Upstream work that watch must not fetch." not in synced
+
+
+def test_fetch_git_updates_reports_only_sources_whose_commit_moved(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    profile, _out = git_watch_profile(tmp_path, repo)
+
+    assert watch.fetch_git_updates(profile) == []
+
+    before = remote.checkout_commit(source)
+    commit_change(repo, "Fresh upstream work.")
+    updates = watch.fetch_git_updates(profile)
+
+    after = remote.checkout_commit(source)
+    assert before is not None and after is not None and after != before
+    assert len(updates) == 1
+    assert updates[0].before == before
+    assert updates[0].after == after
+    assert "moved to" in updates[0].describe()
+
+
+def test_fetch_git_updates_reports_a_failure_and_keeps_the_checkout(tmp_path):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    path = checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    profile, _out = git_watch_profile(tmp_path, repo)
+    errors: list[Exception] = []
+
+    updates = watch.fetch_git_updates(profile, on_error=errors.append)
+
+    assert updates == []
+    assert errors and "Could not refresh" in str(errors[0])
+    assert "Read the diff." in read_skill(path)
+
+
+def test_watch_profile_fetches_on_the_timer_and_syncs_a_new_commit(
+    tmp_path, monkeypatch
+):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    commit_change(repo, "Work landed after the watch started.")
+    profile, out = git_watch_profile(tmp_path, repo)
+    observer = _FakeObserver()
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (_FakeEventHandler, lambda: observer)
+    )
+    clock = [0.0]
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    ticks: list[int] = []
+
+    def sleep(_seconds):
+        ticks.append(1)
+        if len(ticks) == 1:
+            clock[0] += 60.0
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.time, "sleep", sleep)
+    reasons: list[str] = []
+
+    watch.watch_profile(
+        profile,
+        on_sync=lambda reason, results: reasons.append(reason),
+        fetch_interval=30.0,
+    )
+
+    assert observer.stopped and observer.joined
+    assert any("new commit" in reason and "moved to" in reason for reason in reasons)
+    synced = (out / "code-review" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Work landed after the watch started." in synced
+
+
+def test_watch_profile_keeps_running_when_a_timer_fetch_fails(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    source = git_source(repo, subdir="skills")
+    checkout(source)
+    repo.rename(tmp_path / "moved-away")
+    profile, _out = git_watch_profile(tmp_path, repo)
+    observer = _FakeObserver()
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (_FakeEventHandler, lambda: observer)
+    )
+    clock = [0.0]
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    ticks: list[int] = []
+
+    def sleep(_seconds):
+        ticks.append(1)
+        if len(ticks) == 1:
+            clock[0] += 60.0
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch.time, "sleep", sleep)
+    errors: list[Exception] = []
+
+    watch.watch_profile(profile, on_fetch_error=errors.append, fetch_interval=30.0)
+
+    assert observer.stopped and observer.joined
+    assert errors and "Could not refresh" in str(errors[0])
+
+
+def test_watch_cli_fetch_interval_passes_the_timer(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    checkout(git_source(repo, subdir="skills"))
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=True,
+    )
+    seen: dict = {}
+    monkeypatch.setattr(
+        "skill_bridge.cli.watch_from_config", lambda **kwargs: seen.update(kwargs)
+    )
+
+    result = CliRunner().invoke(
+        main, ["watch", "-c", str(path), "--fetch-interval", "30"]
+    )
+
+    printed = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert seen["fetch_interval"] == 30.0
+    assert "Git fetch: every 30s" in printed
+    assert "fetching every 30s" in printed
+    assert "watch does not fetch" not in printed
+
+
+def test_watch_cli_rejects_a_fetch_interval_with_offline(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=True,
+    )
+
+    result = CliRunner().invoke(
+        main,
+        ["watch", "-c", str(path), "--offline", "--fetch-interval", "30"],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "not both" in result.output
+
+
+def test_watch_cli_rejects_a_non_positive_fetch_interval(tmp_path):
+    repo = make_repo(tmp_path)
+    path = write_profile(
+        tmp_path,
+        sources=[{"format": "claude-code", "git": str(repo), "path": "skills"}],
+        targets=[{"format": "hermes", "path": str(tmp_path / "out")}],
+        watch=True,
+    )
+
+    result = CliRunner().invoke(
+        main, ["watch", "-c", str(path), "--fetch-interval", "0"]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "greater than 0" in result.output
 
 
 # --- skills kept in a submodule --------------------------------------------

@@ -6,15 +6,25 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.converter import STAGING_PREFIX
+from skill_bridge.locking import LockTimeout
 from skill_bridge.models import ConversionResult
 from skill_bridge.provenance import is_bridge_generated
 from skill_bridge.prune import RemovalItem, apply_removals, plan_removals
+from skill_bridge.remote import (
+    GitSource,
+    RefreshFailure,
+    RemoteError,
+    checkout,
+    checkout_commit,
+    checkout_dir,
+)
 from skill_bridge.sync import (
     merge_written,
     profile_sources,
@@ -63,6 +73,63 @@ def git_sources(profile: SyncProfile) -> list[SkillLocation]:
     """The profile's git sources: repositories a watch checks out to read."""
     locations = profile.sources or ([profile.source] if profile.source else [])
     return [location for location in locations if location.git is not None]
+
+
+@dataclass(frozen=True)
+class GitUpdate:
+    """A git source whose checkout moved to a new commit."""
+
+    git: GitSource
+    before: str | None
+    after: str
+
+    def describe(self) -> str:
+        """One line naming the repository and the commit it now sits on."""
+        if self.before is None:
+            return f"{self.git.label} checked out at {self.after[:12]}"
+        return f"{self.git.label} moved to {self.after[:12]}"
+
+
+def _notify(on_error, error: Exception) -> None:
+    """Call a fetch-error callback without letting it stop the watch."""
+    if on_error is None:
+        return
+    try:
+        on_error(error)
+    except Exception:  # noqa: BLE001 - keep the timer running
+        return
+
+
+def fetch_git_updates(
+    profile: SyncProfile,
+    *,
+    on_error=None,
+) -> list[GitUpdate]:
+    """Fetch each git source and report the ones that moved to a new commit.
+
+    `watch --fetch-interval` runs this on a timer. A source that cannot be
+    fetched is reported through ``on_error`` and skipped: one unreachable
+    repository must not stop the watch or keep the other sources updating.
+    """
+    updates: list[GitUpdate] = []
+    for location in git_sources(profile):
+        git = location.git
+        assert git is not None
+        before = checkout_commit(git)
+        failures: list[RefreshFailure] = []
+        try:
+            checkout(git, refresh=True, failures=failures)
+        except (RemoteError, LockTimeout) as exc:
+            _notify(on_error, exc)
+            continue
+        if failures:
+            for failure in failures:
+                _notify(on_error, RemoteError(failure.describe()))
+            continue
+        after = checkout_commit(git)
+        if after is not None and after != before:
+            updates.append(GitUpdate(git=git, before=before, after=after))
+    return updates
 
 
 def watch_roots(profile: SyncProfile, *, allow_fetch: bool = True) -> list[Path]:
@@ -267,8 +334,9 @@ class SkillWatchHandler:
         self.debounce_seconds = debounce_seconds
         #: Combine copies edited in more than one harness instead of picking one.
         self.merge = merge
-        #: False for `watch --offline`: every sync reads the cache and never
-        #: clones or fetches a git source.
+        #: False for `watch --offline`: a git source missing from the cache is
+        #: an error rather than a clone. Syncs always read the cache: watch
+        #: only fetches when started with --fetch-interval.
         self.allow_fetch = allow_fetch
         self.on_sync = on_sync
         self.on_error = on_error
@@ -335,7 +403,7 @@ class SkillWatchHandler:
                 skill_name=skill_dir.name,
                 merge=True,
                 implicit_merge=implicit,
-                allow_fetch=self.allow_fetch,
+                allow_fetch=False,
             )
         except FileNotFoundError:
             return []  # deleted between the event and the sync: prune owns that
@@ -355,10 +423,8 @@ class SkillWatchHandler:
         if not changed or any(item is None for item in changed):
             try:
                 if self.merge:
-                    return sync_profile(
-                        self.profile, merge=True, allow_fetch=self.allow_fetch
-                    )
-                return sync_profile(self.profile, allow_fetch=self.allow_fetch)
+                    return sync_profile(self.profile, merge=True, allow_fetch=False)
+                return sync_profile(self.profile, allow_fetch=False)
             except FileNotFoundError:
                 if not _sources_exist(self.profile):
                     raise
@@ -395,6 +461,34 @@ class SkillWatchHandler:
             return False
         return _fingerprint(real) == expected
 
+    def _remember_writes(self, written: dict[str, tuple[int, int]]) -> None:
+        # Keep earlier entries: a debounced burst can span several syncs, and
+        # each write is remembered by its own mtime, so a later edit (which
+        # changes the mtime) is still seen as a change.
+        self._own_writes = {
+            path: fingerprint
+            for path, fingerprint in {**self._own_writes, **written}.items()
+            if _fingerprint(path) is not None
+        }
+
+    def record_own_tree(self, root: Path) -> None:
+        """Remember every file under ``root`` as this watcher's own write.
+
+        A timer fetch rewrites the git checkout it watches; those events must
+        not start a second sync for a change the timer already handled.
+        """
+        if not Path(root).is_dir():
+            return
+        written: dict[str, tuple[int, int]] = {}
+        for path in (Path(root), *Path(root).rglob("*")):
+            if path != Path(root) and not path.is_file():
+                continue
+            real = os.path.realpath(path)
+            fingerprint = _fingerprint(real)
+            if fingerprint is not None:
+                written[real] = fingerprint
+        self._remember_writes(written)
+
     def _record_own_writes(self, results) -> None:
         written: dict[str, tuple[int, int]] = {}
         for result in results:
@@ -416,14 +510,7 @@ class SkillWatchHandler:
                 fingerprint = _fingerprint(real)
                 if fingerprint is not None:
                     written[real] = fingerprint
-        # Keep earlier entries: a debounced burst can span several syncs, and
-        # each write is remembered by its own mtime, so a later edit (which
-        # changes the mtime) is still seen as a change.
-        self._own_writes = {
-            path: fingerprint
-            for path, fingerprint in {**self._own_writes, **written}.items()
-            if _fingerprint(path) is not None
-        }
+        self._remember_writes(written)
 
     def trigger(
         self,
@@ -556,9 +643,11 @@ def watch_profile(
     on_sync=None,
     on_error=None,
     on_prune=None,
+    on_fetch_error=None,
     reload: Callable[[], SyncProfile | None] | None = None,
     merge: bool = False,
     allow_fetch: bool = True,
+    fetch_interval: float | None = None,
 ) -> None:
     """Block and watch every source directory until interrupted.
 
@@ -567,7 +656,10 @@ def watch_profile(
     returning None means nothing changed. ``merge`` survives a reload: it is how
     this run was started, not something the config describes. ``allow_fetch``
     survives it too: `--offline` says this run never touches the network, which
-    no config edit can change.
+    no config edit can change. ``fetch_interval`` is `--fetch-interval`: every
+    that many seconds each git source is fetched and a sync runs when a
+    checkout moves to a new commit. It also survives a reload; None stays
+    offline.
     """
     if not profile.targets:
         raise RuntimeError(f"Profile '{profile.name}' has no targets to sync to")
@@ -603,6 +695,7 @@ def watch_profile(
             handler.trigger("startup", force=True)
 
         last_scan = time.monotonic()
+        last_fetch = last_scan
         while True:
             time.sleep(TICK_SECONDS)
             if not observer.is_alive():
@@ -635,6 +728,16 @@ def watch_profile(
                     handler.trigger("config changed", force=True)
                 elif new_roots:
                     handler.trigger("new source harness", force=True)
+            if fetch_interval and now - last_fetch >= fetch_interval:
+                last_fetch = now
+                updates = fetch_git_updates(profile, on_error=on_fetch_error)
+                if updates:
+                    for update in updates:
+                        handler.record_own_tree(checkout_dir(update.git))
+                    handler.trigger(
+                        "new commit: " + "; ".join(u.describe() for u in updates),
+                        force=True,
+                    )
     except KeyboardInterrupt:
         pass
     finally:
@@ -653,8 +756,10 @@ def watch_from_config(
     on_sync=None,
     on_error=None,
     on_prune=None,
+    on_fetch_error=None,
     merge: bool = False,
     allow_fetch: bool = True,
+    fetch_interval: float | None = None,
 ) -> None:
     config = load_config(config_path)
     profile = config.get_profile(profile_name)
@@ -666,7 +771,9 @@ def watch_from_config(
         on_sync=on_sync,
         on_error=on_error,
         on_prune=on_prune,
+        on_fetch_error=on_fetch_error,
         reload=_config_reload(config.config_path, profile_name),
         merge=merge,
         allow_fetch=allow_fetch,
+        fetch_interval=fetch_interval,
     )
