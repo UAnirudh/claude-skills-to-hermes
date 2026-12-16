@@ -19,6 +19,7 @@ harness's side, both sides, or a copy whose markers a person removed by hand.
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from skill_bridge.provenance import (
     tree_hash,
 )
 from skill_bridge.prune import recorded_source
+from skill_bridge.trash import TrashError, snapshot_copy
 
 #: git's markers as `merge_trees` writes them: the opener and closer carry the
 #: side they come from, and the middle line is bare.
@@ -375,9 +377,10 @@ def apply_resolution(
     """Write the chosen result into each copy and accept it.
 
     Every file is resolved in memory first, so a choice that does not fit one
-    copy fails before any file changes. Each copy is then accepted with
-    `bless_marker`: doctor stops reporting it and the next sync carries it to
-    the other harnesses.
+    copy fails before any file changes. Each copy is copied into the trash
+    before it is overwritten, so the conflicted version can be restored. Each
+    copy is then accepted with `bless_marker`: doctor stops reporting it and
+    the next sync carries it to the other harnesses.
     """
     planned: list[tuple[ConflictedCopy, dict[str, bytes]]] = []
     for copy in copies:
@@ -400,6 +403,25 @@ def apply_resolution(
                     f"{entry.name} in {copy.skill_dir}: {exc}"
                 ) from exc
         planned.append((copy, changes))
+    snapshots = []
+    choice = "both sides" if keep_merge else keep
+    try:
+        for copy, _ in planned:
+            snapshots.append(
+                snapshot_copy(
+                    copy.skill_dir,
+                    target_format=copy.target_format,
+                    reason=f"conflict resolution: kept {choice}",
+                    action="conflict",
+                    source_path=recorded_source(copy.skill_dir),
+                )
+            )
+    except (OSError, TrashError) as exc:
+        for entry in snapshots:
+            shutil.rmtree(entry.entry_dir, ignore_errors=True)
+        raise ConflictResolutionError(
+            f"could not save the conflicted copies to the trash: {exc}"
+        ) from exc
     for copy, changes in planned:
         for name, data in changes.items():
             (copy.skill_dir / name).write_bytes(data)

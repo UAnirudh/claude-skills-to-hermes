@@ -21,6 +21,7 @@ Every major coding agent now uses the same core format: a folder with `SKILL.md`
 | Profile-based sync | `skill-bridge sync` |
 | Delete copies whose source was deleted or renamed | `skill-bridge sync --prune` |
 | Remove everything Skill Bridge added to a harness | `skill-bridge uninstall --harness hermes` |
+| Recover removed copies from the trash | `skill-bridge restore` |
 | Check for stale, out-of-sync, conflicted and lossy skills | `skill-bridge doctor` |
 | Live watch mode | `skill-bridge watch` |
 | Batch all skills | `skill-bridge batch ~/.claude/skills --all-agents` |
@@ -93,6 +94,7 @@ Safety rules that make automatic import safe to re-run:
 * `sync`, `sync --prune` and `doctor --fix` take one lock per profile, so two runs serialize instead of interleaving: the second waits `--lock-timeout` seconds (10 by default) and then stops with the pid holding it. The lock is held by the operating system, so a run killed outright leaves nothing to clean up;
 * a clone or a refresh takes one lock per checkout, so `sync` and `fetch` cannot create or update the same repository at once. Two refs of one repository take different locks, because they read and write different folders;
 * a copy whose source was deleted or renamed can be removed with `sync --prune` (or `uninstall`), and a skill your harness wrote itself is never deleted;
+* copies removed by `sync --prune` or `uninstall`, and copies overwritten by conflict resolution, are kept in a trash bin; `skill-bridge restore` lists them and puts a copy back at its original path;
 * both the marker and the config say **where the source sits inside the tree**, not only on this machine, so a repository with generated copies can be cloned to another path or another operating system and still find its sources: doctor checks the copies instead of calling them stale, and `sync --prune` does not delete them;
 * when several harnesses store skills in the same folder (`.agents/skills` is shared by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Cline, Amp, Zed, Kilo Code, Warp), the destination folder is never treated as a source;
 * duplicate skill names across harnesses are imported once, from the first harness in source order (`sync --newest` takes the copy edited last, `sync --prefer <harness>` names the one to use instead, and `sync --merge` combines the copies when more than one was edited);
@@ -296,7 +298,9 @@ command without `--dry-run` to write it.
 `skill-bridge uninstall --harness <id>` does the same for every copy Skill
 Bridge created in that harness (`--stale-only` limits it to copies whose
 source is gone, `--dry-run` previews either). A skill the harness authored
-itself has no marker, so it is never a candidate for either command.
+itself has no marker, so it is never a candidate for either command. Removed
+copies go to the trash, so `skill-bridge restore` can list them and put one
+back.
 
 An uninstall also drops the target it emptied from `skill-bridge.yaml`, and
 deletes the file once no profile is left, so the next `sync` cannot recreate
@@ -666,7 +670,36 @@ code 1 before any file changes. `--accept` does not edit any file: it blesses a
 copy whose markers were removed by hand, and refuses with exit code 1 while
 markers remain. Use `--skill NAME` for one skill, `--profile NAME` for one
 profile, and `-c PATH` for a config file elsewhere. Like `accept`, a write
-takes the profile lock; `--lock-timeout` sets how long it waits.
+takes the profile lock; `--lock-timeout` sets how long it waits. Before
+`--keep` or `--keep-merge` overwrites a conflicted copy, it saves the copy in
+the trash, so the version with markers can be restored.
+
+## Restoring removed copies
+
+`sync --prune`, `uninstall`, and conflict resolution keep the copies they
+remove or overwrite in a trash bin. `skill-bridge restore` lists the entries:
+
+```bash
+skill-bridge restore
+```
+
+Each entry has an id, the skill name, the target harness, the action that saved
+it, when it was saved, and the path it came from. Put one copy back with its
+id (a unique prefix or skill name also works):
+
+```bash
+skill-bridge restore 20261216T024500123456Z-a1b2c3
+skill-bridge restore --all
+skill-bridge restore <id> --force
+skill-bridge restore --dry-run
+```
+
+A restore puts the copy back at its original path and removes that entry from
+the trash. If a copy is already there, restore keeps both and exits 1 unless
+`--force` is passed; `--force` replaces the copy that is there. `--all` restores
+every entry, and `--dry-run` shows what would be restored without changing
+anything. The trash lives under the cache directory in `trash/`; set
+`SKILL_BRIDGE_TRASH_DIR` to move it. `cache prune` never deletes the trash.
 
 ## Reverse conversion
 
@@ -708,6 +741,7 @@ skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harness> | --keep-merge | --accept] [--lock-timeout S]
+skill-bridge restore [ENTRY ... | --all] [--force] [--dry-run]   # list trash or put copies back
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]

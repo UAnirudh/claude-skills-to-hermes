@@ -118,6 +118,13 @@ from skill_bridge.sync import (
     run_sync,
     sync_profile,
 )
+from skill_bridge.trash import (
+    TrashError,
+    find_entry,
+    list_trash,
+    restore_entries,
+    trash_root,
+)
 from skill_bridge.validator import validate_skill
 from skill_bridge.watch import git_sources, watch_from_config, watch_roots
 
@@ -281,6 +288,11 @@ def _print_removals(
         if kept:
             console.print(
                 f"{WARN} {kept} skill(s) changed while planning and were kept"
+            )
+        if removed:
+            console.print(
+                "[dim]Removed copies are kept in the trash. "
+                "Run skill-bridge restore to list or put them back.[/dim]"
             )
 
 
@@ -1325,7 +1337,9 @@ def uninstall_cmd(
         return
 
     plan = plan_removals(
-        [loc for loc in locations if loc.path.is_dir()], stale_only=stale_only
+        [loc for loc in locations if loc.path.is_dir()],
+        stale_only=stale_only,
+        action="uninstall",
     )
     removed = [] if dry_run else apply_removals(plan.items)
     console.print()
@@ -1355,6 +1369,101 @@ def uninstall_cmd(
             console.print(
                 f"[dim]Dropped the uninstalled target from {escape(str(path))}.[/dim]"
             )
+
+
+def _print_trash(root: Path) -> None:
+    """List every copy kept in the trash, with the id to restore it."""
+    console.print(f"[bold]Trash:[/bold] {escape(str(root))}")
+    entries = list_trash()
+    if not entries:
+        console.print("[dim]Trash is empty.[/dim]")
+        return
+    for entry in entries:
+        console.print(
+            f"  [cyan]{escape(entry.id)}[/cyan]  "
+            f"{escape(entry.skill_name)} ({escape(entry.target_format)})  "
+            f"[dim]{escape(entry.action)}  {escape(entry.reason)}  "
+            f"{escape(entry.trashed_at)}[/dim]"
+        )
+        console.print(f"    {escape(str(entry.original_path))}")
+    console.print(
+        f"\n[bold]{len(entries)} trashed copy(ies)[/bold]. "
+        "Run skill-bridge restore <id> to put one back."
+    )
+
+
+@main.command("restore")
+@click.argument("entries", nargs=-1)
+@click.option(
+    "--all",
+    "restore_all",
+    is_flag=True,
+    help="Restore every copy in the trash",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace a copy already at the original path",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be restored, change nothing",
+)
+def restore_cmd(
+    entries: tuple[str, ...],
+    restore_all: bool,
+    force: bool,
+    dry_run: bool,
+) -> None:
+    """List trashed copies, or put them back where they came from.
+
+    With no entry, lists the trash. Name one or more entry ids (or a unique
+    prefix) to restore them, or pass --all to restore every entry. A copy
+    already at the original path is kept unless --force is passed.
+    """
+    if restore_all and entries:
+        raise click.UsageError("Use --all or entry ids, not both")
+    root = trash_root()
+    if not entries and not restore_all:
+        _print_trash(root)
+        return
+    try:
+        if restore_all:
+            selected = list_trash()
+            if not selected:
+                console.print("Trash is empty.")
+                return
+        else:
+            selected = []
+            seen: set[str] = set()
+            for identifier in entries:
+                entry = find_entry(identifier)
+                if entry.id not in seen:
+                    seen.add(entry.id)
+                    selected.append(entry)
+        if dry_run:
+            for entry in selected:
+                console.print(
+                    f"[cyan]would restore[/cyan] {escape(entry.skill_name)} "
+                    f"({escape(entry.target_format)}) "
+                    f"[dim]{escape(str(entry.original_path))}[/dim]"
+                )
+            console.print(
+                f"\n[bold]Would restore {len(selected)} copy(ies)[/bold]. "
+                "Dry run: nothing restored."
+            )
+            return
+        restored = restore_entries(selected, force=force)
+    except TrashError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+    for entry, path in zip(selected, restored):
+        console.print(
+            f"{OK} restored {escape(entry.skill_name)} "
+            f"({escape(entry.target_format)}): {escape(str(path))}"
+        )
+    console.print(f"\n[bold]Restored {len(restored)} copy(ies)[/bold]")
 
 
 def _source_label(prof: SyncProfile) -> str:
@@ -1757,6 +1866,10 @@ def conflicts_cmd(
                 f"[dim]{escape(str(copy.skill_dir))}[/dim]"
             )
         console.print(f"\n[bold]Resolved {len(resolved)} copy(ies)[/bold]")
+        console.print(
+            "[dim]Previous copies are kept in the trash. "
+            "Run skill-bridge restore to list or put them back.[/dim]"
+        )
         return
 
     if accept_result:

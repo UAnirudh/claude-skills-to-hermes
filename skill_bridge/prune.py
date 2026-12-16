@@ -7,15 +7,17 @@ harness authored has no marker and is never a candidate.
 
 Two callers use this module:
 
-* ``sync --prune`` deletes the copies whose recorded source disappeared;
-* ``uninstall`` deletes every copy skill-bridge created in a harness.
+* ``sync --prune`` removes the copies whose recorded source disappeared;
+* ``uninstall`` removes every copy skill-bridge created in a harness.
+
+Removed copies are moved into the recoverable trash in
+:mod:`skill_bridge.trash`, not deleted outright.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from skill_bridge.config import SkillLocation
@@ -23,6 +25,7 @@ from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, is_skill_dir, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker, resolve_source
 from skill_bridge.remote import GitSource, RemoteError, checkout_dir
+from skill_bridge.trash import TrashError, trash_copy
 from skill_bridge.utils import slugify_name
 
 
@@ -35,6 +38,10 @@ class RemovalItem:
     target_root: Path
     source_path: Path | None
     reason: str
+    #: What put this copy here: ``prune`` or ``uninstall``.
+    action: str = "prune"
+    #: The trash entry that now holds the copy, set by ``apply_removals``.
+    trash_id: str | None = None
 
     @property
     def skill_name(self) -> str:
@@ -159,14 +166,17 @@ def plan_removals(
     *,
     stale_only: bool = True,
     skill_name: str | None = None,
+    action: str | None = None,
 ) -> RemovalPlan:
-    """Find generated copies to delete without touching the filesystem.
+    """Find generated copies to remove without touching the filesystem.
 
     ``stale_only`` keeps copies whose source still exists (``sync --prune``);
     otherwise every generated copy is a candidate (``uninstall``). Hand-written
     skills are collected in ``kept_native`` so callers can report them.
+    ``action`` labels the trash entry; it defaults from ``stale_only``.
     """
     plan = RemovalPlan()
+    resolved_action = action or ("prune" if stale_only else "uninstall")
     wanted = slugify_name(skill_name) if skill_name else None
     seen_roots: set[str] = set()
     seen_dirs: set[str] = set()
@@ -209,13 +219,14 @@ def plan_removals(
                     target_root=root,
                     source_path=recorded_source(skill_dir),
                     reason=reason,
+                    action=resolved_action,
                 )
             )
     return plan
 
 
 def apply_removals(items: list[RemovalItem]) -> list[RemovalItem]:
-    """Delete the planned directories, re-checking ownership just before."""
+    """Move the planned directories to the trash, re-checking ownership."""
     removed: list[RemovalItem] = []
     for item in items:
         root = Path(item.target_root).resolve()
@@ -226,6 +237,15 @@ def apply_removals(items: list[RemovalItem]) -> list[RemovalItem]:
             continue
         if not is_bridge_generated(item.skill_dir):
             continue  # marker gone since planning: no longer provably ours
-        shutil.rmtree(item.skill_dir)
-        removed.append(item)
+        try:
+            entry = trash_copy(
+                item.skill_dir,
+                target_format=item.target_format,
+                reason=item.reason,
+                action=item.action,
+                source_path=item.source_path,
+            )
+        except (OSError, TrashError):
+            continue  # keep the copy when the trash cannot take it
+        removed.append(replace(item, trash_id=entry.id))
     return removed
