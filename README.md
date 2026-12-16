@@ -14,6 +14,7 @@ Every major coding agent now uses the same core format: a folder with `SKILL.md`
 | Feature | Command |
 |---------|---------|
 | Install into your harness and pull in everything else | `skill-bridge install --harness hermes` |
+| Connect a git skills repository in one command | `skill-bridge add <url>` |
 | Import from every other harness | `skill-bridge adopt --to cursor` |
 | One-shot convert | `skill-bridge convert ./my-skill --to hermes --to codex` |
 | Reverse sync (Hermes → Claude) | `skill-bridge reverse --from hermes --to claude-code` |
@@ -95,6 +96,44 @@ Safety rules that make automatic import safe to re-run:
 * both the marker and the config say **where the source sits inside the tree**, not only on this machine, so a repository with generated copies can be cloned to another path or another operating system and still find its sources: doctor checks the copies instead of calling them stale, and `sync --prune` does not delete them;
 * when several harnesses store skills in the same folder (`.agents/skills` is shared by Codex, Cursor, Gemini CLI, Copilot, OpenCode, Cline, Amp, Zed, Kilo Code, Warp), the destination folder is never treated as a source;
 * duplicate skill names across harnesses are imported once, from the first harness in source order (`sync --newest` takes the copy edited last, `sync --prefer <harness>` names the one to use instead, and `sync --merge` combines the copies when more than one was edited);
+
+## Connect a git skills repository
+
+`skill-bridge add <url>` connects a repository of skills in one command. It
+fetches the repository, finds its `SKILL.md` folders, chooses the folder the
+profile should read, infers the source format, writes a profile to
+`skill-bridge.yaml`, and runs the first sync:
+
+```bash
+skill-bridge add https://github.com/acme/agent-skills.git
+skill-bridge add https://github.com/acme/agent-skills.git --target hermes --target codex
+skill-bridge add git@github.com:acme/agent-skills.git --ref v2 --path skills
+```
+
+The profile is named after the repository (`agent-skills` above). Other
+profiles and the default profile stay as they are; a new config makes the new
+profile its default. A profile that already has that name is kept unless
+`--force` is passed, and `--profile NAME` adds a differently named profile
+instead. The source format comes from the skills' harness hints and folder;
+standalone skills with no harness hints use the open standard (`openagents`).
+Pass `--format` to name it instead. `--path` reads one folder inside the
+repository, and `--ref` (or a `#ref` on the URL) reads one branch, tag or
+commit.
+
+With no `--target`, `add` chooses the harness the same way `install` does: the
+only detected harness, a numbered picker when several are installed, or the
+default profile's first target when there is no terminal. `--all` syncs into
+every detected harness. `--scope` picks global, project or both copies, and
+`--to-path` writes one target to a custom folder. Harnesses that share a skill
+directory (Codex and Amp both use `.agents/skills`) receive the skills once.
+For a private repository, `--token-env NAME` reads the token from an
+environment variable and stores only the variable's name, while `--token-user`
+names the username a host wants with the token.
+
+`--no-sync` writes the profile only. `--dry-run` shows the profile and the
+conversions it would write, and writes no config and no skill (it still
+fetches the repository into the cache to read its layout). `-c PATH` writes to
+another config file. The first sync reads the checkout `add` just fetched.
 
 ## Supported harnesses
 
@@ -283,6 +322,7 @@ checked-in set of skills and every harness reads it from there:
         path: ~/.hermes/skills
 ```
 
+`skill-bridge add <url>` writes this block for you and runs the first sync.
 `https://host/repo#main` means the same as `git:` plus `ref: main`. The
 repository is cloned once into `~/.cache/skill-bridge/git` (moved by
 `SKILL_BRIDGE_CACHE_DIR`) and that checkout is kept apart from the conversion
@@ -651,6 +691,7 @@ skill-bridge reverse --from gemini --to windsurf \
 
 ```
 skill-bridge init [--source claude-code] [--target hermes] [--target codex]
+skill-bridge add <url> [--ref REF] [--path PATH] [--format <fmt>] [--target <fmt> ... | --all] [--scope global|project|both] [--to-path PATH] [--profile NAME] [-c PATH] [--token-env NAME] [--token-user USER] [--dry-run] [--no-sync] [--force] [--lock-timeout S]
 skill-bridge install [--harness <fmt> | --all] [--from <fmt>] [--scope global|project|both] [--dry-run] [--force]
 skill-bridge adopt --to <fmt> [--from <fmt>] [--scope ...] [--dry-run] [--force]
 skill-bridge detect [--scope global|project|both]   # every harness + whether it is installed here

@@ -91,6 +91,11 @@ def _slug(url: str) -> str:
     return cleaned or "repo"
 
 
+def repo_slug(url: str) -> str:
+    """The repository's short name, for a default profile name."""
+    return _slug(url)
+
+
 def _subdir_path(raw: str) -> str | None:
     """Normalized repository-relative directory, or None for the whole repo."""
     text = str(raw).strip().replace("\\", "/").strip("/")

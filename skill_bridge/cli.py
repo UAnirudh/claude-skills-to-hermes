@@ -15,6 +15,14 @@ from rich.markup import escape
 from rich.table import Table
 
 from skill_bridge import checks
+from skill_bridge.add import (
+    AddError,
+    add_profile,
+    discover_repository,
+    profile_for_repository,
+    source_with_subdir,
+    target_locations,
+)
 from skill_bridge.adopt import ACTION_ERROR, AdoptReport, run_adopt
 from skill_bridge.agent_paths import (
     detect_installed_agents,
@@ -93,7 +101,14 @@ from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
 from skill_bridge.prune import RemovalItem, RemovalPlan, apply_removals, plan_removals
-from skill_bridge.remote import RefreshFailure, RemoteError, checkout, checkout_dir
+from skill_bridge.remote import (
+    GitSource,
+    RefreshFailure,
+    RemoteError,
+    checkout,
+    checkout_dir,
+    repo_slug,
+)
 from skill_bridge.sync import (
     newest_copy,
     plan_reverse,
@@ -101,6 +116,7 @@ from skill_bridge.sync import (
     reverse_convert,
     run_prune,
     run_sync,
+    sync_profile,
 )
 from skill_bridge.validator import validate_skill
 from skill_bridge.watch import git_sources, watch_from_config, watch_roots
@@ -613,7 +629,11 @@ def _can_prompt() -> bool:
         return False
 
 
-def _prompt_for_harness(detected: dict[AgentFormat, Path]) -> list[AgentFormat]:
+def _prompt_for_harness(
+    detected: dict[AgentFormat, Path],
+    *,
+    question: str = "Install into which harness?",
+) -> list[AgentFormat]:
     """Numbered picker for the harnesses installed here; 'all' picks every one."""
     ordered = sorted(detected, key=lambda fmt: fmt.value)
     all_choice = len(ordered) + 1
@@ -624,9 +644,7 @@ def _prompt_for_harness(detected: dict[AgentFormat, Path]) -> list[AgentFormat]:
     console.print(f"  {all_choice}. all of them")
 
     while True:
-        raw = click.prompt(
-            "Install into which harness?", default="1", show_default=False
-        )
+        raw = click.prompt(question, default="1", show_default=False)
         answer = str(raw).strip().lower()
         if answer in {"a", "all", "*"}:
             return ordered
@@ -681,6 +699,8 @@ def _resolve_install_targets(
     all_harnesses: bool,
     config_path: Path | None,
     scopes: list[str] | None = None,
+    *,
+    prompt: str = "Install into which harness?",
 ) -> list[AgentFormat]:
     """Which harness(es) to install into: explicit, detected, picked or --all."""
     if harness and all_harnesses:
@@ -703,7 +723,7 @@ def _resolve_install_targets(
         return [next(iter(detected))]
 
     if len(detected) > 1 and _can_prompt():
-        return _prompt_for_harness(detected)
+        return _prompt_for_harness(detected, question=prompt)
 
     for candidate in (config_path, Path.cwd() / DEFAULT_CONFIG_NAME):
         if candidate and candidate.is_file():
@@ -896,6 +916,321 @@ def install_cmd(
         console.print(
             "\nKeep it current: [cyan]skill-bridge sync[/cyan] or [cyan]skill-bridge watch[/cyan]"
         )
+
+
+def _read_add_config(cfg_path: Path) -> BridgeConfig | None:
+    """The config `add` will extend, or None when no file is there yet."""
+    if not cfg_path.exists():
+        return None
+    return load_config(cfg_path)
+
+
+def _print_added_profile(profile: SyncProfile) -> None:
+    """Show where the new profile reads and where it writes."""
+    source = profile.sources[0] if profile.sources else profile.source
+    if source is not None:
+        console.print(f"  [bold]source:[/bold] {escape(source.describe())}")
+    for target in profile.targets:
+        console.print(
+            f"  [bold]target:[/bold] {target.format.value} {ARROW} "
+            f"{escape(str(target.path))}"
+        )
+
+
+def _print_add_sync(results, *, dry_run: bool) -> None:
+    """Print the conversions of `add`'s first sync, and their count."""
+    _print_results(results, dry_run=dry_run)
+    skipped = sum(1 for result in results if result.skipped)
+    verb = "Would sync" if dry_run else "Synced"
+    summary = f"[bold]{verb} {len(results) - skipped} conversion(s)[/bold]"
+    if skipped:
+        summary += f" [dim]({skipped} skipped)[/dim]"
+    console.print(f"\n{summary}")
+
+
+@main.command("add")
+@click.argument("url")
+@click.option(
+    "--ref",
+    default=None,
+    help="Branch, tag or commit to read (default: the repository's default branch)",
+)
+@click.option(
+    "--path",
+    "repo_path",
+    default=None,
+    metavar="PATH",
+    help="Folder inside the repository that holds the skills",
+)
+@click.option(
+    "--format",
+    "source_format",
+    default=None,
+    help="Format of the skills in the repository (default: inferred, or openagents)",
+)
+@click.option(
+    "--target",
+    "target_formats",
+    multiple=True,
+    help="Harness to sync the skills into (repeatable)",
+)
+@click.option(
+    "--all",
+    "all_harnesses",
+    is_flag=True,
+    help="Sync into every harness detected on this machine",
+)
+@click.option(
+    "--scope",
+    type=click.Choice(["global", "project", "both"]),
+    default="global",
+    help="Where to write the target skills",
+)
+@click.option(
+    "--to-path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Override the target skills directory (one target only)",
+)
+@click.option(
+    "--profile",
+    "profile_name",
+    default=None,
+    help="Profile name (default: the repository name)",
+)
+@click.option(
+    "-c",
+    "--config",
+    "config_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Config file path",
+)
+@click.option(
+    "--token-env",
+    default=None,
+    metavar="NAME",
+    help="Environment variable that holds the repository token",
+)
+@click.option(
+    "--token-user",
+    default=None,
+    metavar="USER",
+    help="Username to send with the token, for hosts that need one",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what add would write and sync; write no config or skill",
+)
+@click.option(
+    "--no-sync",
+    is_flag=True,
+    help="Write the profile only; do not sync yet",
+)
+@click.option(
+    "--force", is_flag=True, help="Replace an existing profile of the same name"
+)
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding the profile or checkout lock",
+)
+def add_cmd(
+    url: str,
+    ref: str | None,
+    repo_path: str | None,
+    source_format: str | None,
+    target_formats: tuple[str, ...],
+    all_harnesses: bool,
+    scope: str,
+    to_path: Path | None,
+    profile_name: str | None,
+    config_path: Path | None,
+    token_env: str | None,
+    token_user: str | None,
+    dry_run: bool,
+    no_sync: bool,
+    force: bool,
+    lock_timeout: float,
+) -> None:
+    """Connect a git skills repository and sync it to your harnesses.
+
+    Fetches the repository, finds its SKILL.md folders, writes a profile to
+    skill-bridge.yaml, and runs the first sync. The profile name defaults to
+    the repository name; other profiles and the default profile stay as they
+    are. The source format is inferred from the skills and their folder, with
+    openagents as the fallback; --format names it instead. With no --target,
+    add picks a harness the same way install does, and --all uses every one
+    detected here. A profile with the same name is kept unless --force is
+    passed; --dry-run writes no config or skill.
+    """
+    if target_formats and all_harnesses:
+        raise click.UsageError("Use --target or --all, not both")
+    if token_user is not None and not token_env:
+        raise click.UsageError("--token-user only makes sense beside --token-env")
+    if profile_name is not None:
+        profile_name = profile_name.strip()
+        if not profile_name:
+            raise click.UsageError("--profile needs a name")
+
+    explicit_format = _parse_format(source_format) if source_format else None
+    requested_targets = [_parse_format(fmt) for fmt in target_formats]
+    if to_path and len(requested_targets) > 1:
+        raise click.UsageError("--to-path needs a single target; use --target")
+    resolved_scopes = ["global", "project"] if scope == "both" else [scope]
+    chosen_targets = (
+        requested_targets
+        if requested_targets
+        else _resolve_install_targets(
+            None,
+            all_harnesses,
+            config_path,
+            resolved_scopes,
+            prompt="Sync into which harness?",
+        )
+    )
+    if to_path and len(chosen_targets) > 1:
+        raise click.UsageError(
+            "--to-path needs a single target; use --target <harness>"
+        )
+
+    cfg_path = config_path or Path.cwd() / DEFAULT_CONFIG_NAME
+    try:
+        existing_cfg = _read_add_config(cfg_path)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+
+    try:
+        git = GitSource.parse(
+            url,
+            ref=ref,
+            subdir=repo_path,
+            token_env=token_env,
+            token_user=token_user,
+        )
+    except (RemoteError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+    name = profile_name or repo_slug(git.url)
+    if existing_cfg is not None and name in existing_cfg.profiles and not force:
+        console.print(
+            f"[red]Profile '{escape(name)}' already exists in "
+            f"{escape(str(cfg_path))}.[/red] Use --profile NAME to add another "
+            "profile, or --force to replace it."
+        )
+        raise SystemExit(1)
+
+    console.print(f"[cyan]Fetching[/cyan] {escape(git.label)}")
+    try:
+        root = checkout(
+            git,
+            refresh=True,
+            on_failure="fail",
+            lock_wait=lock_timeout,
+        )
+    except RemoteError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+    try:
+        layout = discover_repository(root, label=git.label)
+    except AddError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+
+    source = source_with_subdir(git, layout.subdir) if repo_path is None else git
+    chosen_format = explicit_format or layout.source_format
+    targets_list = target_locations(
+        chosen_targets,
+        scope=scope,
+        target_path=to_path,
+    )
+    total_targets = len(chosen_targets) * len(resolved_scopes)
+    shared = total_targets - len(targets_list)
+    where = source.subdir or "repository root"
+    console.print(
+        f"Found {len(layout.skills)} skill(s) in {escape(where)}: "
+        f"{escape(', '.join(layout.names))}"
+    )
+    console.print(f"[bold]Source format:[/bold] {chosen_format.value}")
+    if shared > 0:
+        console.print(
+            f"[dim]{shared} target(s) share a skill directory; writing there once[/dim]"
+        )
+    profile = profile_for_repository(name, source, chosen_format, targets_list)
+
+    if dry_run:
+        cfg = existing_cfg or BridgeConfig(profiles={}, default_profile=name)
+        try:
+            add_profile(cfg, profile, force=force)
+        except AddError as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
+        console.print(
+            f"[cyan]Dry run:[/cyan] would write {escape(str(cfg_path))} "
+            f"(profile '{escape(name)}')"
+        )
+        _print_added_profile(profile)
+        if no_sync:
+            console.print("[dim]Dry run: nothing written.[/dim]")
+            return
+        try:
+            results = sync_profile(profile, dry_run=True, allow_fetch=False)
+        except DuplicateDestinationsError as exc:
+            _print_refusals(exc)
+            raise SystemExit(1) from exc
+        except (FileNotFoundError, RemoteError, ValueError) as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
+        _print_add_sync(results, dry_run=True)
+        console.print(
+            "\n[dim]Dry run: nothing written. Re-run without --dry-run to add it.[/dim]"
+        )
+        return
+
+    with exclusive_run(lock_path(cfg_path), wait=lock_timeout):
+        try:
+            current = _read_add_config(cfg_path)
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
+        cfg = current or BridgeConfig(profiles={}, default_profile=name)
+        try:
+            add_profile(cfg, profile, force=force)
+        except AddError as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
+        saved = save_config(cfg, cfg_path)
+        console.print(f"{OK} Wrote {escape(str(saved))} (profile '{escape(name)}')")
+        _print_added_profile(profile)
+        if no_sync:
+            console.print(f"\nNext: skill-bridge sync --profile {escape(name)}")
+            return
+        try:
+            results = run_sync(
+                profile_name=name,
+                config_path=cfg_path,
+                allow_fetch=False,
+                lock_wait=lock_timeout,
+            )
+        except DuplicateDestinationsError as exc:
+            _print_refusals(exc)
+            raise SystemExit(1) from exc
+        except (FileNotFoundError, RemoteError, ValueError) as exc:
+            console.print(f"[red]{escape(str(exc))}[/red]")
+            raise SystemExit(1) from exc
+        _print_add_sync(results, dry_run=False)
+
+    console.print(
+        f"\nKeep it current: [cyan]skill-bridge sync --profile {escape(name)}[/cyan]"
+    )
+    console.print(
+        f"Follow it live: [cyan]skill-bridge watch --profile {escape(name)} "
+        "--fetch-interval 60[/cyan]"
+    )
 
 
 @main.command("uninstall")
