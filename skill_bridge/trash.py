@@ -24,14 +24,14 @@ import re
 import shutil
 import tempfile
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from skill_bridge.locking import exclusive_run
+from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
 from skill_bridge.utils import STAGING_PREFIX, atomic_write_text
 
 #: Overrides where trash entries live. Tests point it at a temporary directory.
@@ -65,6 +65,9 @@ COPY_DIRNAME = "copy"
 #: The batch id of the operation currently saving trash entries, if any.
 _current_batch: str | None = None
 
+#: Profile locks for the operation currently saving trash entries.
+_current_lock_paths: tuple[Path, ...] = ()
+
 
 class TrashError(RuntimeError):
     """A trash entry cannot be found, read, or restored."""
@@ -86,23 +89,49 @@ def trash_lock_path() -> Path:
     return root.with_name(f"{root.name}.lock")
 
 
+def _normal_lock_paths(paths: Iterable[Path]) -> tuple[Path, ...]:
+    """Absolute, unique lock paths in the order they were given."""
+    unique: dict[str, Path] = {}
+    for path in paths:
+        absolute = Path(os.path.abspath(path))
+        unique.setdefault(os.path.normcase(str(absolute)), absolute)
+    return tuple(unique.values())
+
+
+def _snapshot_lock_paths(
+    config_snapshots: Iterable[tuple[Path, str]],
+) -> tuple[Path, ...]:
+    """Profile locks that govern the config files in a snapshot list."""
+    return tuple(lock_path(config_path) for config_path, _text in config_snapshots)
+
+
 @contextmanager
-def trash_batch() -> Iterator[str]:
+def trash_batch(*, lock_paths: Iterable[Path] | None = None) -> Iterator[str]:
     """Group every trash entry saved inside the block under one batch id.
 
     A nested block reuses the outer batch, so a sync that calls a conversion
-    helper still records one undoable operation.
+    helper still records one undoable operation. ``lock_paths`` names the
+    profile locks held by the operation, so a later restore can take the same
+    locks; nested blocks add to them for the length of the inner block.
     """
-    global _current_batch
+    global _current_batch, _current_lock_paths
+    extra = _normal_lock_paths(lock_paths or ())
     if _current_batch is not None:
-        yield _current_batch
+        previous = _current_lock_paths
+        _current_lock_paths = _normal_lock_paths((*previous, *extra))
+        try:
+            yield _current_batch
+        finally:
+            _current_lock_paths = previous
         return
     token = _new_id()
     _current_batch = token
+    _current_lock_paths = extra
     try:
         yield token
     finally:
         _current_batch = None
+        _current_lock_paths = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +151,8 @@ class TrashEntry:
     batch_id: str | None = None
     #: Config files as they were before the operation, with their text.
     config_snapshots: tuple[tuple[Path, str], ...] = ()
+    #: Profile locks held by the operation that saved this copy.
+    lock_paths: tuple[Path, ...] = ()
     #: ``dir`` for a skill copy, ``file`` for a single file or symbolic link.
     kind: str = "dir"
 
@@ -144,6 +175,8 @@ class TrashEntry:
                 {"path": str(path), "text": text}
                 for path, text in self.config_snapshots
             ]
+        if self.lock_paths:
+            data["lock-paths"] = [str(path) for path in self.lock_paths]
         if self.kind != "dir":
             data["kind"] = self.kind
         return data
@@ -355,6 +388,15 @@ def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
             path = Path(str(raw_path))
             if path.is_absolute():
                 snapshots.append((path, text))
+    lock_paths: list[Path] = []
+    raw_locks = data.get("lock-paths")
+    if isinstance(raw_locks, list):
+        for item in raw_locks:
+            if not item:
+                continue
+            path = Path(str(item))
+            if path.is_absolute():
+                lock_paths.append(path)
     return TrashEntry(
         id=str(data.get("id") or entry_dir.name),
         skill_name=str(data.get("skill") or copy_dir.name),
@@ -368,6 +410,7 @@ def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
         source_path=source,
         batch_id=str(data["batch-id"]) if data.get("batch-id") else None,
         config_snapshots=tuple(snapshots),
+        lock_paths=tuple(lock_paths),
         kind=kind,
     )
 
@@ -440,6 +483,9 @@ def _create_entry(
             (Path(os.path.abspath(path)), text)
             for path, text in (config_snapshots or ())
         )
+        held_locks = _normal_lock_paths(
+            (*_current_lock_paths, *_snapshot_lock_paths(snapshots))
+        )
         entry = TrashEntry(
             id=entry_id,
             skill_name=source.name,
@@ -453,6 +499,7 @@ def _create_entry(
             source_path=source_path,
             batch_id=_current_batch,
             config_snapshots=snapshots,
+            lock_paths=held_locks,
             kind=kind,
         )
         copied = False
@@ -828,16 +875,53 @@ def _restore_entry_outcome(
         )
 
 
-def restore_entry(entry: TrashEntry, *, force: bool = False) -> Path:
+def _entry_lock_paths(entry: TrashEntry) -> tuple[Path, ...]:
+    """Profile locks that govern the destination and configs of one entry."""
+    paths = [*entry.lock_paths, *_snapshot_lock_paths(entry.config_snapshots)]
+    if entry.kind == "file" and entry.target_format == "config":
+        paths.append(lock_path(entry.original_path))
+    return tuple(paths)
+
+
+@contextmanager
+def _restore_locks(
+    entries: Iterable[TrashEntry], *, wait: float = DEFAULT_LOCK_WAIT
+) -> Iterator[tuple[Path, ...]]:
+    """Hold every profile lock a restore writes under, before the trash lock.
+
+    Sync and watch take the profile lock first and the trash lock second, so
+    restore takes them in that order too. A lock shared by several entries is
+    taken once, in a stable order.
+    """
+    locks = _normal_lock_paths(
+        path for entry in entries for path in _entry_lock_paths(entry)
+    )
+    ordered = tuple(sorted(locks, key=lambda path: os.path.normcase(str(path))))
+    with ExitStack() as stack:
+        for path in ordered:
+            stack.enter_context(exclusive_run(path, wait=wait))
+        yield ordered
+
+
+def restore_entry(
+    entry: TrashEntry, *, force: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
+) -> Path:
     """Put one trashed copy back at its original path.
 
     ``force`` replaces a copy, file or link already at the destination. That
     item is saved in the trash first, like every other overwrite, so a forced
     restore can itself be undone; a config file the restore replaces is saved
     too. The restored copy is staged beside the skills folder and swapped in
-    with renames, so a failed restore leaves the destination as it was.
+    with renames, so a failed restore leaves the destination as it was. The
+    restore waits for the profile lock that sync and watch hold, so neither
+    can write the same destination while the restore runs.
     """
-    return _restore_entry_outcome(entry, force=force, auto_prune=True).path
+    with (
+        _restore_locks([entry], wait=lock_wait) as locks,
+        exclusive_run(trash_lock_path()),
+        trash_batch(lock_paths=locks),
+    ):
+        return _restore_entry_outcome(entry, force=force, auto_prune=True).path
 
 
 def empty_trash(*, dry_run: bool = False) -> list[TrashEntry]:
@@ -931,12 +1015,19 @@ def _auto_prune() -> None:
 
 
 def restore_entries_outcomes(
-    entries: list[TrashEntry], *, force: bool = False
+    entries: list[TrashEntry],
+    *,
+    force: bool = False,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> list[RestoreOutcome]:
     """Restore several entries, checking every destination before moving one."""
     if not entries:
         return []
-    with exclusive_run(trash_lock_path()):
+    with (
+        _restore_locks(entries, wait=lock_wait) as locks,
+        exclusive_run(trash_lock_path()),
+        trash_batch(lock_paths=locks),
+    ):
         seen: set[str] = set()
         for entry in entries:
             if not _entry_has_copy(entry):
@@ -958,24 +1049,33 @@ def restore_entries_outcomes(
             # Fail before moving any copy when a later config merge cannot run.
             _plan_config_writes(entry, force=force)
         outcomes: list[RestoreOutcome] = []
-        with trash_batch():
-            for entry in entries:
-                outcomes.append(
-                    _restore_entry_outcome(entry, force=force, auto_prune=False)
-                )
-            # Only once every restore is done: pruning while another selected
-            # entry is still waiting could delete the copy it is about to put back.
-            _auto_prune()
+        for entry in entries:
+            outcomes.append(
+                _restore_entry_outcome(entry, force=force, auto_prune=False)
+            )
+        # Only once every restore is done: pruning while another selected
+        # entry is still waiting could delete the copy it is about to put back.
+        _auto_prune()
         return outcomes
 
 
-def restore_entries(entries: list[TrashEntry], *, force: bool = False) -> list[Path]:
+def restore_entries(
+    entries: list[TrashEntry],
+    *,
+    force: bool = False,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
+) -> list[Path]:
     """Restore several entries, checking every destination before moving one."""
-    return [outcome.path for outcome in restore_entries_outcomes(entries, force=force)]
+    return [
+        outcome.path
+        for outcome in restore_entries_outcomes(
+            entries, force=force, lock_wait=lock_wait
+        )
+    ]
 
 
 def undo_last_outcomes(
-    *, force: bool = False, dry_run: bool = False
+    *, force: bool = False, dry_run: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
 ) -> list[RestoreOutcome]:
     """Restore the newest entry or batch, with the entries that saved what it replaced."""
     with exclusive_run(trash_lock_path()):
@@ -987,16 +1087,21 @@ def undo_last_outcomes(
             selected = [entry for entry in entries if entry.batch_id == newest.batch_id]
         else:
             selected = [newest]
-        if dry_run:
-            return [
-                RestoreOutcome(entry=entry, path=Path(entry.original_path))
-                for entry in selected
-            ]
-        return restore_entries_outcomes(selected, force=force)
+    if dry_run:
+        return [
+            RestoreOutcome(entry=entry, path=Path(entry.original_path))
+            for entry in selected
+        ]
+    return restore_entries_outcomes(selected, force=force, lock_wait=lock_wait)
 
 
-def undo_last(*, force: bool = False, dry_run: bool = False) -> list[TrashEntry]:
+def undo_last(
+    *, force: bool = False, dry_run: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
+) -> list[TrashEntry]:
     """Restore the newest entry, or every entry from the newest batch."""
     return [
-        outcome.entry for outcome in undo_last_outcomes(force=force, dry_run=dry_run)
+        outcome.entry
+        for outcome in undo_last_outcomes(
+            force=force, dry_run=dry_run, lock_wait=lock_wait
+        )
     ]

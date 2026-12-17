@@ -17,11 +17,13 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
+from skill_bridge import watch
 from skill_bridge.cli import main
 from skill_bridge.config import load_config
 from skill_bridge.doctor import diagnose, repair
 from skill_bridge.locking import LockTimeout, exclusive_run, lock_path
 from skill_bridge.sync import run_prune, run_sync
+from skill_bridge.trash import list_trash
 
 SKILL = (
     "---\n"
@@ -218,4 +220,63 @@ def test_a_waiting_run_continues_once_the_lock_is_free(tmp_path):
     stop(holder)
     assert [result.skill_name for result in results] == ["demo"]
     assert time.monotonic() - started < 30
+    assert (tmp_path / "tgt" / "demo" / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("action", ["restore", "undo"])
+def test_restore_and_undo_take_the_profile_lock(tmp_path, action):
+    """A running sync or watch blocks a restore from writing the same path."""
+    config = write_project(tmp_path)
+    run_sync(config_path=config)
+    (tmp_path / "src" / "demo" / "SKILL.md").unlink()
+    (tmp_path / "src" / "demo").rmdir()
+    run_prune(config_path=config)
+    entries = list_trash()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert lock_path(config) in entry.lock_paths
+    args = ["restore", entry.id] if action == "restore" else ["undo"]
+
+    holder = hold_lock(lock_path(config))
+    try:
+        blocked = CliRunner().invoke(main, [*args, "--lock-timeout", "0"])
+    finally:
+        stop(holder)
+
+    assert blocked.exit_code == 1
+    text = shell_output(blocked)
+    assert "another skill-bridge run" in text
+    assert ".skill-bridge.lock" in text
+    assert "Traceback" not in text
+    assert not (tmp_path / "tgt" / "demo").exists()
+    assert [item.id for item in list_trash()] == [entry.id]
+
+    allowed = CliRunner().invoke(main, [*args, "--lock-timeout", "0"])
+    assert allowed.exit_code == 0, allowed.output
+    assert (tmp_path / "tgt" / "demo" / "SKILL.md").is_file()
+    assert list_trash() == []
+
+
+def test_watch_sync_takes_the_profile_lock(tmp_path):
+    """A watch sync waits for the lock and then runs once it is free."""
+    config = write_project(tmp_path)
+    profile = load_config(config).get_profile("test")
+    handler = watch.SkillWatchHandler(
+        profile, profile_lock=lock_path(config), lock_wait=0
+    )
+    errors: list[Exception] = []
+    handler.on_error = errors.append
+
+    holder = hold_lock(lock_path(config))
+    try:
+        handler.trigger("change", force=True)
+    finally:
+        stop(holder)
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], LockTimeout)
+    assert not (tmp_path / "tgt" / "demo").exists()
+
+    handler.trigger("change", force=True)
+
     assert (tmp_path / "tgt" / "demo" / "SKILL.md").is_file()

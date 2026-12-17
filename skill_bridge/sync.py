@@ -1310,7 +1310,8 @@ def run_sync(
     """Convert every source to every target, under the profile's run lock."""
     config: BridgeConfig = load_config(config_path)
     profile = config.get_profile(profile_name)
-    with exclusive_run(lock_path(config.config_path), wait=lock_wait):
+    run_lock = lock_path(config.config_path)
+    with exclusive_run(run_lock, wait=lock_wait), trash_batch(lock_paths=[run_lock]):
         return sync_profile(
             profile,
             skill_name=skill_name,
@@ -1341,7 +1342,8 @@ def run_prune(
     """
     config: BridgeConfig = load_config(config_path)
     profile = config.get_profile(profile_name)
-    with exclusive_run(lock_path(config.config_path), wait=lock_wait):
+    run_lock = lock_path(config.config_path)
+    with exclusive_run(run_lock, wait=lock_wait), trash_batch(lock_paths=[run_lock]):
         plan = plan_removals(
             profile.targets, stale_only=stale_only, skill_name=skill_name
         )

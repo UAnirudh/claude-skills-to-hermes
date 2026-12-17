@@ -13,7 +13,12 @@ import yaml
 
 from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.converter import STAGING_PREFIX
-from skill_bridge.locking import LockTimeout
+from skill_bridge.locking import (
+    DEFAULT_LOCK_WAIT,
+    LockTimeout,
+    exclusive_run,
+    lock_path,
+)
 from skill_bridge.models import ConversionResult
 from skill_bridge.provenance import is_bridge_generated
 from skill_bridge.prune import RemovalItem, apply_removals, plan_removals
@@ -32,6 +37,7 @@ from skill_bridge.sync import (
     sync_changed_skill,
     sync_profile,
 )
+from skill_bridge.trash import trash_batch
 
 #: How often to look for harness directories that appeared after startup.
 RESCAN_SECONDS = 2.0
@@ -329,9 +335,14 @@ class SkillWatchHandler:
         on_prune=None,
         merge: bool = False,
         allow_fetch: bool = True,
+        profile_lock: Path | None = None,
+        lock_wait: float = DEFAULT_LOCK_WAIT,
     ) -> None:
         self.profile = profile
         self.debounce_seconds = debounce_seconds
+        #: The profile lock sync uses, held around each sync and prune.
+        self.profile_lock = profile_lock
+        self.lock_wait = lock_wait
         #: Combine copies edited in more than one harness instead of picking one.
         self.merge = merge
         #: False for `watch --offline`: a git source missing from the cache is
@@ -538,7 +549,14 @@ class SkillWatchHandler:
             self._last_run = now
             self._pending = False
             try:
-                results = self._sync(paths)
+                if self.profile_lock is None:
+                    results = self._sync(paths)
+                else:
+                    with (
+                        exclusive_run(self.profile_lock, wait=self.lock_wait),
+                        trash_batch(lock_paths=[self.profile_lock]),
+                    ):
+                        results = self._sync(paths)
             except Exception as exc:  # noqa: BLE001 - keep the watcher alive
                 self.last_error = exc
                 self._report(self.on_error, exc)
@@ -648,6 +666,8 @@ def watch_profile(
     merge: bool = False,
     allow_fetch: bool = True,
     fetch_interval: float | None = None,
+    profile_lock: Path | None = None,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
 ) -> None:
     """Block and watch every source directory until interrupted.
 
@@ -674,6 +694,8 @@ def watch_profile(
         on_prune=on_prune,
         merge=merge,
         allow_fetch=allow_fetch,
+        profile_lock=profile_lock,
+        lock_wait=lock_wait,
     )
 
     class Handler(FileSystemEventHandler):
@@ -776,4 +798,5 @@ def watch_from_config(
         merge=merge,
         allow_fetch=allow_fetch,
         fetch_interval=fetch_interval,
+        profile_lock=lock_path(config.config_path),
     )

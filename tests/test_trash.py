@@ -22,6 +22,7 @@ from skill_bridge import cache, cli, trash
 from skill_bridge.cli import main
 from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.conflicts import apply_resolution, find_conflicts
+from skill_bridge.locking import lock_path
 from skill_bridge.models import AgentFormat
 from skill_bridge.prune import apply_removals, plan_removals
 from skill_bridge.sync import run_prune, run_sync, sync_profile
@@ -298,6 +299,35 @@ def test_uninstall_moves_to_trash_and_restore_puts_it_back(tmp_path):
     assert (target / "demo" / "SKILL.md").is_file()
     assert native.is_dir()
     assert list_trash() == []
+
+
+def test_uninstall_stale_only_records_profile_lock_without_config_flag(
+    tmp_path, monkeypatch
+):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    shutil.rmtree(source / "demo")
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "uninstall",
+            "--harness",
+            "hermes",
+            "--to-path",
+            str(target),
+            "--stale-only",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    entries = list_trash()
+    assert len(entries) == 1
+    assert entries[0].action == "uninstall"
+    assert lock_path(config) in entries[0].lock_paths
 
 
 def test_conflict_resolution_saves_old_copies_and_restore_force_brings_markers_back(

@@ -918,7 +918,7 @@ def install_cmd(
         return
 
     failed = False
-    with trash_batch():
+    with trash_batch(lock_paths=[lock_path(cfg_out)]):
         for target, target_root, write_scope in roots:
             if len(roots) > 1:
                 console.print(f"\n[bold]Harness:[/bold] {target.value}")
@@ -1369,7 +1369,16 @@ def uninstall_cmd(
             [loc for loc in locations if os.path.realpath(loc.path) in planned_roots],
             config=config_path,
         )
-    removed = [] if dry_run else apply_removals(plan.items, config_snapshots=snapshots)
+    removed = []
+    if not dry_run:
+        resolved_config = config_path
+        try:
+            resolved_config = load_config(config_path).config_path or resolved_config
+        except (OSError, ValueError, yaml.YAMLError):
+            pass
+        lock_paths = [lock_path(resolved_config)] if resolved_config else []
+        with trash_batch(lock_paths=lock_paths):
+            removed = apply_removals(plan.items, config_snapshots=snapshots)
     console.print()
     _print_removals(
         plan,
@@ -1459,7 +1468,8 @@ def remove_cmd(
                 if cfg_path.is_file()
                 else []
             )
-            removed = apply_removals(plan.items, config_snapshots=snapshots)
+            with trash_batch(lock_paths=[lock_path(cfg_path)]):
+                removed = apply_removals(plan.items, config_snapshots=snapshots)
 
     if dry_run:
         console.print(
@@ -1741,6 +1751,13 @@ def _run_prune_trash(
     is_flag=True,
     help="Show what would be restored, change nothing",
 )
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding the profile lock",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 def restore_cmd(
     entries: tuple[str, ...],
@@ -1751,6 +1768,7 @@ def restore_cmd(
     max_entries: int | None,
     force: bool,
     dry_run: bool,
+    lock_timeout: float,
     as_json: bool,
 ) -> None:
     """List trashed copies, put them back, or clean the trash.
@@ -1822,7 +1840,9 @@ def restore_cmd(
                 return
             _print_restore_dry_run(selected)
             return
-        outcomes = restore_entries_outcomes(selected, force=force)
+        outcomes = restore_entries_outcomes(
+            selected, force=force, lock_wait=lock_timeout
+        )
     except TrashError as exc:
         raise _trash_error(exc, as_json=as_json) from exc
     if as_json:
@@ -1848,11 +1868,20 @@ def restore_cmd(
     is_flag=True,
     help="Show what would be restored, change nothing",
 )
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding the profile lock",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
-def undo_cmd(force: bool, dry_run: bool, as_json: bool) -> None:
+def undo_cmd(force: bool, dry_run: bool, lock_timeout: float, as_json: bool) -> None:
     """Restore the copies saved by the most recent operation."""
     try:
-        outcomes = undo_last_outcomes(force=force, dry_run=dry_run)
+        outcomes = undo_last_outcomes(
+            force=force, dry_run=dry_run, lock_wait=lock_timeout
+        )
     except TrashError as exc:
         raise _trash_error(exc, as_json=as_json) from exc
     selected = [outcome.entry for outcome in outcomes]
@@ -2317,14 +2346,18 @@ def conflicts_cmd(
         raise SystemExit(1) from exc
 
     locations = prof.targets
+    config_lock = lock_path(config.config_path)
     if keep is not None or keep_merge:
-        with exclusive_run(lock_path(config_path), wait=lock_timeout):
+        with exclusive_run(config_lock, wait=lock_timeout):
             copies = find_conflicts(locations, skill_name=skill_name)
             if not copies:
                 console.print("Nothing to resolve.")
                 return
             try:
-                resolved = apply_resolution(copies, keep=keep, keep_merge=keep_merge)
+                with trash_batch(lock_paths=[config_lock]):
+                    resolved = apply_resolution(
+                        copies, keep=keep, keep_merge=keep_merge
+                    )
             except ConflictResolutionError as exc:
                 console.print(f"[red]{escape(str(exc))}[/red]")
                 raise SystemExit(1) from exc
@@ -2343,7 +2376,7 @@ def conflicts_cmd(
         return
 
     if accept_result:
-        with exclusive_run(lock_path(config_path), wait=lock_timeout):
+        with exclusive_run(config_lock, wait=lock_timeout):
             blockers = find_conflicts(locations, skill_name=skill_name)
             if blockers:
                 _print_conflicts(blockers)

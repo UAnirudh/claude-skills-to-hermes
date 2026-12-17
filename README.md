@@ -701,9 +701,12 @@ A restore puts the copy back at its original path and removes that entry from
 the trash. If a copy is already there, restore keeps both and exits 1 unless
 `--force` is passed; `--force` saves the copy it replaces in the trash first
 and then replaces it. `--all` restores every entry, and `--dry-run` shows what
-would be restored without changing anything. The trash lives under the cache
-directory in `trash/`; set `SKILL_BRIDGE_TRASH_DIR` to move it. `cache prune`
-never deletes the trash.
+would be restored without changing anything. A restore or undo takes the same
+profile lock as `sync` and a watch sync, so it waits for a running sync or
+watch to finish before it writes; `--lock-timeout SECONDS` sets how long it
+waits. Entries saved before this lock was recorded take only the trash lock.
+The trash lives under the cache directory in `trash/`; set
+`SKILL_BRIDGE_TRASH_DIR` to move it. `cache prune` never deletes the trash.
 
 Every overwrite saves the old copy first: `sync` refreshes, conflict resolution,
 `--force` in `convert`, `adopt`, `reverse`, `batch` and `install`, and a forced
@@ -757,7 +760,8 @@ and `--max-entries N` keeps only the N newest entries. All accept `--dry-run`.
 Sizes accept B, KB, MB, GB and TB (and KiB, MiB, GiB and TiB). Ages accept s,
 m, h, d and w. `skill-bridge trash list`, `trash empty` and `trash prune` do the
 same as the `restore` options. Trash changes take one lock, so a restore cannot
-run while another run is pruning or writing entries. `restore --json`,
+run while another run is pruning or writing entries. A restore or undo also
+takes the profile lock of the run that saved the copy. `restore --json`,
 `undo --json`, and `trash list|empty|prune --json` print JSON reports; `restore
 --json` and `undo --json` give the ids that saved what they replaced under
 `replaced`. `sync --json` and `uninstall` include the trash id when an old copy
@@ -803,8 +807,8 @@ skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harness> | --keep-merge | --accept] [--lock-timeout S]
-skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--force] [--dry-run] [--json]   # list, restore or clean the trash
-skill-bridge undo [--force] [--dry-run] [--json]   # restore the last operation's saved copies
+skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--force] [--dry-run] [--lock-timeout S] [--json]   # list, restore or clean the trash
+skill-bridge undo [--force] [--dry-run] [--lock-timeout S] [--json]   # restore the last operation's saved copies
 skill-bridge trash list|empty|prune [--max-size SIZE] [--older-than AGE] [--max-entries N] [--dry-run] [--json]   # inspect or clean the trash
 skill-bridge remove <profile> [-c PATH] [--trash-copies] [--dry-run]   # remove a profile and optionally trash its copies
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]

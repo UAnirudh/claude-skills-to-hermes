@@ -19,9 +19,11 @@ from skill_bridge.config import (
     load_config,
 )
 from skill_bridge.converter import STAGING_PREFIX
+from skill_bridge.locking import lock_path
 from skill_bridge.models import AgentFormat
 from skill_bridge.provenance import write_marker
 from skill_bridge.sync import sync_profile
+from skill_bridge.trash import list_trash
 
 
 def write_skill(root: Path, name: str) -> Path:
@@ -737,6 +739,31 @@ def test_a_config_edit_reaches_a_running_watch(home, tmp_path, monkeypatch):
 
     assert (hermes / "demo" / "SKILL.md").is_file()
     assert (cursor / "demo" / "SKILL.md").is_file()
+
+
+def test_watch_from_config_records_the_profile_lock_on_trash_entries(
+    home, tmp_path, monkeypatch
+):
+    claude = global_skill_root(AgentFormat.CLAUDE_CODE)
+    source = write_skill(claude, "demo")
+    config_path = tmp_path / "skill-bridge.yaml"
+    _write_config(config_path, AgentFormat.HERMES)
+    sync_profile(load_config(config_path).get_profile(None))
+    source_md = source / "SKILL.md"
+    source_md.write_text(
+        source_md.read_text(encoding="utf-8") + "\nNew line.\n", encoding="utf-8"
+    )
+    observer = FakeObserver()
+    monkeypatch.setattr(
+        watch, "_try_watchdog", lambda: (FakeEventHandler, lambda: observer)
+    )
+    monkeypatch.setattr(watch.time, "sleep", interrupt_sleep)
+
+    watch.watch_from_config(config_path=config_path)
+
+    entries = [entry for entry in list_trash() if entry.action == "sync"]
+    assert len(entries) == 1
+    assert lock_path(config_path) in entries[0].lock_paths
 
 
 def test_a_config_caught_mid_save_keeps_the_last_good_profile(
