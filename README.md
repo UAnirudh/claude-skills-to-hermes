@@ -746,8 +746,10 @@ copies and config, so a `restore` or `undo` cannot run in the middle;
 `--lock-timeout SECONDS` sets how long it waits.
 
 The trash keeps at most 100 MiB, 200 entries, and entries up to 30 days old by
-default. Each new entry removes old or extra entries to fit, but keeps the
-newest entry even if it alone exceeds a limit. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
+default. Each new entry removes old or extra entries to fit. Automatic pruning
+keeps the newest entry even if it alone exceeds a limit, and keeps entries that
+hold a hand-written skill or a config snapshot. An explicit prune or `--empty`
+can remove those. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
 `SKILL_BRIDGE_TRASH_MAX_ENTRIES`, and `SKILL_BRIDGE_TRASH_MAX_AGE` to change the
 limits. To clean the trash now:
 

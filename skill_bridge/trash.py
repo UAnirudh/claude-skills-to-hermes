@@ -37,6 +37,7 @@ from skill_bridge.locking import (
     exclusive_run,
     lock_path,
 )
+from skill_bridge.provenance import is_bridge_generated
 from skill_bridge.utils import STAGING_PREFIX, atomic_write_text
 
 #: Overrides where trash entries live. Tests point it at a temporary directory.
@@ -946,6 +947,18 @@ def empty_trash(*, dry_run: bool = False) -> list[TrashEntry]:
         return entries
 
 
+def _holds_hand_written_skill(entry: TrashEntry) -> bool:
+    """True when a skill copy has no skill-bridge provenance marker."""
+    return entry.kind == "dir" and not is_bridge_generated(entry.copy_dir)
+
+
+def _holds_config_snapshot(entry: TrashEntry) -> bool:
+    """True when an entry saves config text or a config file."""
+    if entry.config_snapshots:
+        return True
+    return entry.kind == "file" and entry.target_format == "config"
+
+
 def prune_trash(
     *,
     max_bytes: int | None = None,
@@ -954,7 +967,12 @@ def prune_trash(
     dry_run: bool = False,
     keep_newest: bool = False,
 ) -> list[TrashEntry]:
-    """Remove old, extra or oversized entries until the trash fits."""
+    """Remove old, extra or oversized entries until the trash fits.
+
+    With ``keep_newest`` (automatic pruning), the newest entry and entries that
+    hold a hand-written skill or a config snapshot are kept, even when over a
+    limit. An explicit prune can remove them.
+    """
     limit = trash_max_bytes() if max_bytes is None else max_bytes
     if limit < 0:
         raise ValueError("trash size limit cannot be negative")
@@ -964,12 +982,21 @@ def prune_trash(
         entries = list_trash()
         sizes = {entry.id: trash_entry_size(entry) for entry in entries}
         newest_id = entries[0].id if entries else None
+        protected_ids = (
+            {
+                entry.id
+                for entry in entries
+                if _holds_hand_written_skill(entry) or _holds_config_snapshot(entry)
+            }
+            if keep_newest
+            else set()
+        )
         removed_ids: set[str] = set()
 
         if older_than is not None:
             cutoff = datetime.now(timezone.utc) - older_than
             for entry in entries:
-                if keep_newest and entry.id == newest_id:
+                if keep_newest and (entry.id == newest_id or entry.id in protected_ids):
                     continue
                 when = _entry_time(entry)
                 if when is not None and when < cutoff:
@@ -981,6 +1008,8 @@ def prune_trash(
             if keep_newest and keep_count == 0:
                 keep_count = 1
             for entry in remaining[keep_count:]:
+                if entry.id in protected_ids:
+                    continue
                 removed_ids.add(entry.id)
 
         remaining = [entry for entry in entries if entry.id not in removed_ids]
@@ -990,6 +1019,8 @@ def prune_trash(
                 break
             if keep_newest and entry.id == newest_id:
                 break
+            if entry.id in protected_ids:
+                continue
             removed_ids.add(entry.id)
             total -= sizes[entry.id]
 

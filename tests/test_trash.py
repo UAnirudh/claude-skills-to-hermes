@@ -45,6 +45,7 @@ from skill_bridge.trash import (
     restore_entries,
     restore_entry,
     snapshot_copy,
+    snapshot_file,
     trash_copy,
     trash_entry_size,
     trash_lock_path,
@@ -71,7 +72,9 @@ _EARLY = 1_600_000_000_000_000_000
 _LATER = _EARLY + 10_000_000_000
 
 
-def write_skill(root: Path, name: str, *, body: str = "# Demo\n") -> Path:
+def write_skill(
+    root: Path, name: str, *, body: str = "# Demo\n", generated: bool = False
+) -> Path:
     skill_dir = root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
@@ -82,6 +85,10 @@ def write_skill(root: Path, name: str, *, body: str = "# Demo\n") -> Path:
         f"{body}",
         encoding="utf-8",
     )
+    if generated:
+        (skill_dir / ".skill-bridge.json").write_text(
+            '{"generated-by": "skill-bridge"}\n', encoding="utf-8"
+        )
     return skill_dir
 
 
@@ -927,7 +934,7 @@ def test_restore_max_size_removes_oldest_entries(tmp_path, monkeypatch):
 
 
 def test_automatic_trash_cap_removes_oldest_entry(tmp_path, monkeypatch):
-    first = write_skill(tmp_path / "one", "old", body="x" * 2000)
+    first = write_skill(tmp_path / "one", "old", body="x" * 2000, generated=True)
     first_entry = trash_copy(
         first,
         target_format=AgentFormat.HERMES,
@@ -937,7 +944,7 @@ def test_automatic_trash_cap_removes_oldest_entry(tmp_path, monkeypatch):
     limit = trash_entry_size(first_entry)
     monkeypatch.setenv(TRASH_MAX_BYTES_ENV, f"{limit}B")
 
-    second = write_skill(tmp_path / "two", "new", body="y" * 2000)
+    second = write_skill(tmp_path / "two", "new", body="y" * 2000, generated=True)
     second_entry = trash_copy(
         second,
         target_format=AgentFormat.HERMES,
@@ -948,7 +955,7 @@ def test_automatic_trash_cap_removes_oldest_entry(tmp_path, monkeypatch):
     assert not first_entry.entry_dir.exists()
 
     monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "0B")
-    third = write_skill(tmp_path / "three", "newest", body="z" * 2000)
+    third = write_skill(tmp_path / "three", "newest", body="z" * 2000, generated=True)
     third_entry = trash_copy(
         third,
         target_format=AgentFormat.HERMES,
@@ -956,6 +963,69 @@ def test_automatic_trash_cap_removes_oldest_entry(tmp_path, monkeypatch):
         action="uninstall",
     )
     assert [entry.id for entry in list_trash()] == [third_entry.id]
+
+
+def test_automatic_prune_keeps_hand_written_skill_and_config_snapshot(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "src"
+    hand = write_skill(source, "hand")
+    hand_entry = trash_copy(
+        hand,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    generated = write_skill(source, "generated", generated=True)
+    config = tmp_path / "skill-bridge.yaml"
+    config_entry = snapshot_copy(
+        generated,
+        target_format=AgentFormat.HERMES,
+        reason="uninstall",
+        action="uninstall",
+        config_snapshots=[(config, "profiles: {}\n")],
+    )
+    config_file = tmp_path / "other.yaml"
+    config_file.write_text("old-config\n", encoding="utf-8")
+    config_file_entry = snapshot_file(
+        config_file,
+        target_format="config",
+        reason="config replaced by restoring old",
+        action="restore",
+    )
+    ordinary = write_skill(source, "ordinary", generated=True)
+    ordinary_entry = trash_copy(
+        ordinary,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    old = datetime.now(timezone.utc) - timedelta(days=40)
+    for entry in (hand_entry, config_entry, config_file_entry, ordinary_entry):
+        _set_trashed_at(entry, old)
+    monkeypatch.setenv(TRASH_MAX_AGE_ENV, "30d")
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "1")
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "0B")
+
+    newest = write_skill(source, "newest", generated=True)
+    newest_entry = trash_copy(
+        newest,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+
+    remaining = {entry.id for entry in list_trash()}
+    assert remaining == {
+        hand_entry.id,
+        config_entry.id,
+        config_file_entry.id,
+        newest_entry.id,
+    }
+    assert not ordinary_entry.entry_dir.exists()
+
+    assert {entry.id for entry in prune_trash(max_entries=0)} == remaining
+    assert list_trash() == []
 
 
 def test_trash_group_lists_and_empties(tmp_path, monkeypatch):
@@ -1024,7 +1094,7 @@ def test_empty_trash_removes_incomplete_entries(tmp_path):
 
 
 def test_prune_trash_keeps_newest_when_it_alone_exceeds_limit(tmp_path):
-    source = write_skill(tmp_path / "src", "demo")
+    source = write_skill(tmp_path / "src", "demo", generated=True)
     trash_copy(
         source,
         target_format=AgentFormat.HERMES,
@@ -1243,7 +1313,7 @@ def test_prune_by_age_and_count_and_automatic_limits(tmp_path, monkeypatch):
     source = tmp_path / "src"
     entries = []
     for name in ("old", "mid", "new"):
-        skill = write_skill(source, name)
+        skill = write_skill(source, name, generated=True)
         entries.append(
             trash_copy(
                 skill,
@@ -1266,7 +1336,7 @@ def test_prune_by_age_and_count_and_automatic_limits(tmp_path, monkeypatch):
     assert [entry.skill_name for entry in list_trash()] == ["new"]
 
     monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "1")
-    extra = write_skill(source, "extra")
+    extra = write_skill(source, "extra", generated=True)
     trash_copy(
         extra,
         target_format=AgentFormat.HERMES,
@@ -1282,14 +1352,14 @@ def test_restore_all_does_not_prune_entries_that_are_still_waiting(
     monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "2")
     source = tmp_path / "src"
     for name in ("one", "two"):
-        skill = write_skill(source, name, body=f"# Old {name}\n")
+        skill = write_skill(source, name, body=f"# Old {name}\n", generated=True)
         trash_copy(
             skill,
             target_format=AgentFormat.HERMES,
             reason="test",
             action="test",
         )
-        write_skill(source, name, body=f"# New {name}\n")
+        write_skill(source, name, body=f"# New {name}\n", generated=True)
     waiting = list_trash()
     assert len(waiting) == 2
 
@@ -1304,14 +1374,14 @@ def test_restore_all_does_not_prune_entries_that_are_still_waiting(
 
 def test_restore_prunes_old_entries_after_a_replacement(tmp_path, monkeypatch):
     source = tmp_path / "src"
-    older = write_skill(source, "older", body="# Older\n")
+    older = write_skill(source, "older", body="# Older\n", generated=True)
     snapshot_copy(
         older,
         target_format=AgentFormat.HERMES,
         reason="test",
         action="test",
     )
-    newer = write_skill(source, "newer", body="# Newer\n")
+    newer = write_skill(source, "newer", body="# Newer\n", generated=True)
     new_entry = snapshot_copy(
         newer,
         target_format=AgentFormat.HERMES,
