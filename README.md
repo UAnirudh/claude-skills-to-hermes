@@ -94,7 +94,7 @@ Safety rules that make automatic import safe to re-run:
 * a skill your harness authored itself is **never** overwritten without `--force`;
 * skills converted earlier are refreshed (not duplicated);
 * each conversion is staged in a temporary directory beside the skills folder and renamed into place, so an interrupted or concurrent sync can never leave a half-written skill behind, and staging folders a killed run left behind are swept by `sync` and `doctor` once they are a day old;
-* `sync`, `sync --prune` and `doctor --fix` take one lock per profile, so two runs serialize instead of interleaving: the second waits `--lock-timeout` seconds (10 by default) and then stops with the pid holding it. The lock is held by the operating system, so a run killed outright leaves nothing to clean up;
+* `sync`, `sync --prune`, `doctor --fix`, `restore`, `undo`, `remove --trash-copies` and `uninstall` take one lock per profile, so two runs serialize instead of interleaving: the second waits `--lock-timeout` seconds (10 by default) and then stops with the pid holding it. The lock is held by the operating system, so a run killed outright leaves nothing to clean up;
 * a clone or a refresh takes one lock per checkout, so `sync` and `fetch` cannot create or update the same repository at once. Two refs of one repository take different locks, because they read and write different folders;
 * a copy whose source was deleted or renamed can be removed with `sync --prune` (or `uninstall`), and a skill your harness wrote itself is never deleted;
 * copies removed by `sync --prune` or `uninstall`, and copies overwritten by conflict resolution, are kept in a trash bin; `skill-bridge restore` lists them and puts a copy back at its original path;
@@ -310,7 +310,9 @@ deletes the file once no profile is left, so the next `sync` cannot recreate
 what you just removed. Pass `--config PATH` when the profile lives somewhere
 `sync` would not find on its own, and that file is updated instead.
 `--stale-only` leaves the profile alone: that harness is still meant to
-receive skills.
+receive skills. An uninstall holds the profile lock while it removes copies
+and updates the config, so a `restore` or `undo` cannot run in the middle;
+`--lock-timeout` sets how long it waits.
 
 ### Skills that live in a git repository
 
@@ -702,9 +704,11 @@ the trash. If a copy is already there, restore keeps both and exits 1 unless
 `--force` is passed; `--force` saves the copy it replaces in the trash first
 and then replaces it. `--all` restores every entry, and `--dry-run` shows what
 would be restored without changing anything. A restore or undo takes the same
-profile lock as `sync` and a watch sync, so it waits for a running sync or
-watch to finish before it writes; `--lock-timeout SECONDS` sets how long it
-waits. Entries saved before this lock was recorded take only the trash lock.
+profile lock as `sync`, watch, `remove --trash-copies` and `uninstall`, so it
+waits for them to finish before it writes. Those commands take the lock while
+they change copies or config, so a restore or undo cannot run in the middle.
+`--lock-timeout SECONDS` sets how long a command waits. Entries saved before
+this lock was recorded take only the trash lock.
 The trash lives under the cache directory in `trash/`; set
 `SKILL_BRIDGE_TRASH_DIR` to move it. `cache prune` never deletes the trash.
 
@@ -737,7 +741,9 @@ skill-bridge undo --force --json
 `skill-bridge remove <profile>` removes one profile from the config. With
 `--trash-copies`, it also moves generated copies in that profile's targets to
 the trash. Targets shared with another profile are left alone. `--dry-run`
-shows what would change.
+shows what would change. A non-dry run holds the profile lock while it changes
+copies and config, so a `restore` or `undo` cannot run in the middle;
+`--lock-timeout SECONDS` sets how long it waits.
 
 The trash keeps at most 100 MiB, 200 entries, and entries up to 30 days old by
 default. Each new entry removes old or extra entries to fit, but keeps the
@@ -810,10 +816,10 @@ skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harnes
 skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--force] [--dry-run] [--lock-timeout S] [--json]   # list, restore or clean the trash
 skill-bridge undo [--force] [--dry-run] [--lock-timeout S] [--json]   # restore the last operation's saved copies
 skill-bridge trash list|empty|prune [--max-size SIZE] [--older-than AGE] [--max-entries N] [--dry-run] [--json]   # inspect or clean the trash
-skill-bridge remove <profile> [-c PATH] [--trash-copies] [--dry-run]   # remove a profile and optionally trash its copies
+skill-bridge remove <profile> [-c PATH] [--trash-copies] [--dry-run] [--lock-timeout S]   # remove a profile and optionally trash its copies
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
-skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]
+skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run] [--lock-timeout S]
 skill-bridge watch [--profile NAME] [--debounce 1.0] [--merge] [--offline] [--fetch-interval SECONDS]
 skill-bridge batch <root> --all-agents | --to <format> [--dry-run] [--force]
 skill-bridge paths <format> [--scope global|project|both]

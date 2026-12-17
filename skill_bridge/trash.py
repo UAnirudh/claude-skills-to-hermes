@@ -25,13 +25,18 @@ import shutil
 import tempfile
 import uuid
 from collections.abc import Iterable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from skill_bridge.locking import DEFAULT_LOCK_WAIT, exclusive_run, lock_path
+from skill_bridge.locking import (
+    DEFAULT_LOCK_WAIT,
+    exclusive_locks,
+    exclusive_run,
+    lock_path,
+)
 from skill_bridge.utils import STAGING_PREFIX, atomic_write_text
 
 #: Overrides where trash entries live. Tests point it at a temporary directory.
@@ -893,13 +898,8 @@ def _restore_locks(
     restore takes them in that order too. A lock shared by several entries is
     taken once, in a stable order.
     """
-    locks = _normal_lock_paths(
-        path for entry in entries for path in _entry_lock_paths(entry)
-    )
-    ordered = tuple(sorted(locks, key=lambda path: os.path.normcase(str(path))))
-    with ExitStack() as stack:
-        for path in ordered:
-            stack.enter_context(exclusive_run(path, wait=wait))
+    paths = [path for entry in entries for path in _entry_lock_paths(entry)]
+    with exclusive_locks(paths, wait=wait) as ordered:
         yield ordered
 
 

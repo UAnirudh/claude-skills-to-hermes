@@ -6,18 +6,19 @@ copies. Two runs doing that at once can interleave between those steps even
 though no single file is ever torn — one prunes a copy the other is refreshing,
 or both rewrite the same marker.
 
-``sync``, ``prune`` and ``doctor --fix`` therefore take one advisory lock. It is
-held by the operating system rather than by a marker file that has to be cleaned
-up: a run killed outright releases it, and there is no stale lock to explain to
-the next user.
+The commands that change copies or config — ``sync``, ``prune``,
+``doctor --fix``, ``restore``, ``undo``, ``remove`` and ``uninstall`` — therefore
+take one advisory lock per config file. It is held by the operating system
+rather than by a marker file that has to be cleaned up: a run killed outright
+releases it, and there is no stale lock to explain to the next user.
 """
 
 from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import IO
 
@@ -130,3 +131,26 @@ def exclusive_run(path: Path, *, wait: float = DEFAULT_LOCK_WAIT) -> Iterator[No
     finally:
         _held.discard(key)
         _give_back(handle)
+
+
+@contextmanager
+def exclusive_locks(
+    paths: Iterable[Path], *, wait: float = DEFAULT_LOCK_WAIT
+) -> Iterator[tuple[Path, ...]]:
+    """Hold several locks in a fixed order and yield the paths held.
+
+    Paths are absolute, unique and sorted by their normalized spelling, so two
+    runs that need the same locks always take them in the same order and
+    cannot deadlock.
+    """
+    unique: dict[str, Path] = {}
+    for path in paths:
+        absolute = Path(os.path.abspath(path))
+        unique.setdefault(os.path.normcase(str(absolute)), absolute)
+    ordered = tuple(
+        sorted(unique.values(), key=lambda path: os.path.normcase(str(path)))
+    )
+    with ExitStack() as stack:
+        for path in ordered:
+            stack.enter_context(exclusive_run(path, wait=wait))
+        yield ordered

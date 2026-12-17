@@ -570,22 +570,18 @@ def _config_files(config: Path | None, project: Path) -> list[Path]:
     return files
 
 
-def config_snapshots_for(
+def _configs_targeting(
     locations: Iterable[SkillLocation],
     *,
     config: Path | None = None,
     project: Path | None = None,
 ) -> list[tuple[Path, str]]:
-    """Read the config files whose targets an uninstall is about to change.
-
-    The text is captured before ``forget_targets`` edits or deletes the file,
-    so a trash entry can put the profile back when its copy is restored.
-    """
+    """Existing config files targeting ``locations``, with their current text."""
     project = project or Path.cwd()
     gone = {os.path.realpath(loc.path) for loc in locations}
     if not gone:
         return []
-    snapshots: list[tuple[Path, str]] = []
+    found: list[tuple[Path, str]] = []
     for path in _config_files(config, project):
         try:
             loaded = load_config(path, project=project)
@@ -597,8 +593,35 @@ def config_snapshots_for(
             for profile in loaded.profiles.values()
             for target in profile.targets
         ):
-            snapshots.append((path, text))
-    return snapshots
+            found.append((path, text))
+    return found
+
+
+def config_files_for_targets(
+    locations: Iterable[SkillLocation],
+    *,
+    config: Path | None = None,
+    project: Path | None = None,
+) -> list[Path]:
+    """Existing config files with a profile target in one of ``locations``."""
+    return [
+        path
+        for path, _text in _configs_targeting(locations, config=config, project=project)
+    ]
+
+
+def config_snapshots_for(
+    locations: Iterable[SkillLocation],
+    *,
+    config: Path | None = None,
+    project: Path | None = None,
+) -> list[tuple[Path, str]]:
+    """Read the config files whose targets an uninstall is about to change.
+
+    The text is captured before ``forget_targets`` edits or deletes the file,
+    so a trash entry can put the profile back when its copy is restored.
+    """
+    return _configs_targeting(locations, config=config, project=project)
 
 
 def forget_targets(

@@ -7,6 +7,7 @@ run and is meant to pass straight through.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -255,6 +256,142 @@ def test_restore_and_undo_take_the_profile_lock(tmp_path, action):
     assert allowed.exit_code == 0, allowed.output
     assert (tmp_path / "tgt" / "demo" / "SKILL.md").is_file()
     assert list_trash() == []
+
+
+@pytest.mark.parametrize("action", ["remove", "uninstall"])
+def test_remove_and_uninstall_take_the_profile_lock(tmp_path, action):
+    """Restore and undo wait for remove --trash-copies and uninstall."""
+    config = write_project(tmp_path)
+    run_sync(config_path=config)
+    target = tmp_path / "tgt"
+    if action == "remove":
+        args = [
+            "remove",
+            "test",
+            "--config",
+            str(config),
+            "--trash-copies",
+            "--lock-timeout",
+            "0",
+        ]
+        trash_action = "remove"
+    else:
+        args = [
+            "uninstall",
+            "--harness",
+            "hermes",
+            "--to-path",
+            str(target),
+            "--config",
+            str(config),
+            "--lock-timeout",
+            "0",
+        ]
+        trash_action = "uninstall"
+
+    holder = hold_lock(lock_path(config))
+    try:
+        blocked = CliRunner().invoke(main, args)
+    finally:
+        stop(holder)
+
+    assert blocked.exit_code == 1
+    text = shell_output(blocked)
+    assert "another skill-bridge run" in text
+    assert ".skill-bridge.lock" in text
+    assert "Traceback" not in text
+    assert (target / "demo" / "SKILL.md").is_file()
+    assert config.is_file()
+    assert list_trash() == []
+
+    allowed = CliRunner().invoke(main, args)
+    assert allowed.exit_code == 0, allowed.output
+    assert not (target / "demo").exists()
+    assert not config.exists()
+    entries = [entry for entry in list_trash() if entry.action == trash_action]
+    assert len(entries) == 1
+    assert lock_path(config) in entries[0].lock_paths
+
+
+def test_uninstall_stale_only_locks_the_config_that_owns_the_target(
+    tmp_path, monkeypatch
+):
+    """A profile in .skill-bridge gets its own lock, not the first config's."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    source = tmp_path / "src"
+    skill_dir = source / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(SKILL.format(name="demo"), encoding="utf-8")
+    first = project / "skill-bridge.yaml"
+    first.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "other",
+                "profiles": {
+                    "other": {
+                        "source": {"format": "generic", "path": str(source)},
+                        "targets": [
+                            {"format": "cursor", "path": str(tmp_path / "other")}
+                        ],
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    target = tmp_path / "tgt"
+    config = project / ".skill-bridge" / "skill-bridge.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": "test",
+                "profiles": {
+                    "test": {
+                        "source": {"format": "generic", "path": str(source)},
+                        "targets": [{"format": "hermes", "path": str(target)}],
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    run_sync(config_path=config)
+    shutil.rmtree(skill_dir)
+    args = [
+        "uninstall",
+        "--harness",
+        "hermes",
+        "--to-path",
+        str(target),
+        "--stale-only",
+        "--lock-timeout",
+        "0",
+    ]
+
+    holder = hold_lock(lock_path(config))
+    try:
+        blocked = CliRunner().invoke(main, args)
+    finally:
+        stop(holder)
+
+    assert blocked.exit_code == 1
+    assert "another skill-bridge run" in shell_output(blocked)
+    assert (target / "demo" / "SKILL.md").is_file()
+    assert list_trash() == []
+
+    allowed = CliRunner().invoke(main, args)
+    assert allowed.exit_code == 0, allowed.output
+    assert not (target / "demo").exists()
+    entries = list_trash()
+    assert len(entries) == 1
+    assert entries[0].action == "uninstall"
+    assert lock_path(config) in entries[0].lock_paths
+    assert lock_path(first) not in entries[0].lock_paths
 
 
 def test_watch_sync_takes_the_profile_lock(tmp_path):

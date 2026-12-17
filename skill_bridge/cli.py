@@ -43,6 +43,7 @@ from skill_bridge.config import (
     SkillLocation,
     SyncProfile,
     auto_import_config,
+    config_files_for_targets,
     config_snapshots_for,
     forget_targets,
     init_config_interactive,
@@ -96,6 +97,7 @@ from skill_bridge.lint import lint_matrix, lint_skill
 from skill_bridge.locking import (
     DEFAULT_LOCK_WAIT,
     LockTimeout,
+    exclusive_locks,
     exclusive_run,
     lock_path,
 )
@@ -1299,6 +1301,13 @@ def add_cmd(
 @click.option(
     "--dry-run", is_flag=True, help="Report what would be removed, change nothing"
 )
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding the profile lock",
+)
 def uninstall_cmd(
     harness: str | None,
     all_harnesses: bool,
@@ -1307,6 +1316,7 @@ def uninstall_cmd(
     config_path: Path | None,
     stale_only: bool,
     dry_run: bool,
+    lock_timeout: float,
 ) -> None:
     """Remove the skills skill-bridge created in a harness.
 
@@ -1357,46 +1367,66 @@ def uninstall_cmd(
     if len(missing) == len(locations):
         return
 
-    plan = plan_removals(
-        [loc for loc in locations if loc.path.is_dir()],
-        stale_only=stale_only,
-        action="uninstall",
-    )
-    snapshots: list[tuple[Path, str]] = []
-    if not dry_run and not stale_only and plan.items:
-        planned_roots = {os.path.realpath(item.target_root) for item in plan.items}
-        snapshots = config_snapshots_for(
-            [loc for loc in locations if os.path.realpath(loc.path) in planned_roots],
-            config=config_path,
+    existing = [loc for loc in locations if loc.path.is_dir()]
+    if dry_run:
+        plan = plan_removals(existing, stale_only=stale_only, action="uninstall")
+        console.print()
+        _print_removals(
+            plan,
+            [],
+            dry_run=True,
+            action="remove",
+            dry_run_action="would remove",
         )
+        return
+
+    # The profile lock belongs to the config file that names this target, not
+    # always the first default config found; --config names that file.
+    configs = config_files_for_targets(existing, config=config_path)
+    if config_path is not None and config_path not in configs:
+        configs.append(config_path)
+    profile_locks = [lock_path(path) for path in configs]
     removed = []
-    if not dry_run:
-        resolved_config = config_path
-        try:
-            resolved_config = load_config(config_path).config_path or resolved_config
-        except (OSError, ValueError, yaml.YAMLError):
-            pass
-        lock_paths = [lock_path(resolved_config)] if resolved_config else []
-        with trash_batch(lock_paths=lock_paths):
-            removed = apply_removals(plan.items, config_snapshots=snapshots)
+    forgotten = None
+    with (
+        exclusive_locks(profile_locks, wait=lock_timeout) as locks,
+        trash_batch(lock_paths=locks),
+    ):
+        # Plan and read config snapshots under the lock, so a restore or undo
+        # that just finished cannot leave the plan or snapshots stale.
+        plan = plan_removals(existing, stale_only=stale_only, action="uninstall")
+        snapshots: list[tuple[Path, str]] = []
+        if not stale_only and plan.items:
+            planned_roots = {os.path.realpath(item.target_root) for item in plan.items}
+            snapshots = config_snapshots_for(
+                [
+                    loc
+                    for loc in existing
+                    if os.path.realpath(loc.path) in planned_roots
+                ],
+                config=config_path,
+            )
+        removed = apply_removals(plan.items, config_snapshots=snapshots)
+        # Deleting the copies is only half the job: the profile that produced
+        # them would put every one back on the next sync. A --stale-only run
+        # leaves the target alone, because that harness is still meant to
+        # receive skills.
+        if removed and not stale_only:
+            emptied = {os.path.realpath(item.target_root) for item in removed}
+            forgotten = forget_targets(
+                [loc for loc in existing if os.path.realpath(loc.path) in emptied],
+                config=config_path,
+            )
     console.print()
     _print_removals(
         plan,
         removed,
-        dry_run=dry_run,
+        dry_run=False,
         action="remove",
         dry_run_action="would remove",
     )
 
-    # Deleting the copies is only half the job: the profile that produced them
-    # would put every one back on the next sync. A --stale-only run leaves the
-    # target alone, because that harness is still meant to receive skills.
-    if removed and not stale_only:
-        emptied = {os.path.realpath(item.target_root) for item in removed}
-        forgotten = forget_targets(
-            [loc for loc in locations if os.path.realpath(loc.path) in emptied],
-            config=config_path,
-        )
+    if forgotten is not None:
         for path in forgotten.deleted:
             console.print(
                 f"[dim]Deleted {escape(str(path))}: no profile targets "
@@ -1406,6 +1436,39 @@ def uninstall_cmd(
             console.print(
                 f"[dim]Dropped the uninstalled target from {escape(str(path))}.[/dim]"
             )
+
+
+def _load_profile_for_remove(
+    config_path: Path | None, profile_name: str
+) -> tuple[BridgeConfig, SyncProfile]:
+    """Load the config and named profile, or exit with a clear message."""
+    try:
+        cfg = load_config(config_path)
+        return cfg, cfg.get_profile(profile_name)
+    except KeyError as exc:
+        message = str(exc.args[0]) if exc.args else str(exc)
+        console.print(f"[red]{escape(message)}[/red]")
+        raise SystemExit(1) from exc
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+
+
+def _profile_removal_locations(
+    cfg: BridgeConfig, profile: SyncProfile
+) -> list[SkillLocation]:
+    """Targets only this profile writes to, so another profile keeps its copies."""
+    other_targets = {
+        os.path.realpath(target.path)
+        for name, other in cfg.profiles.items()
+        if name != profile.name
+        for target in other.targets
+    }
+    return [
+        target
+        for target in profile.targets
+        if os.path.realpath(target.path) not in other_targets
+    ]
 
 
 @main.command("remove")
@@ -1428,50 +1491,30 @@ def uninstall_cmd(
     is_flag=True,
     help="Show what would be removed, change nothing",
 )
+@click.option(
+    "--lock-timeout",
+    type=float,
+    default=DEFAULT_LOCK_WAIT,
+    show_default=True,
+    help="Seconds to wait for another run holding the profile lock",
+)
 def remove_cmd(
     profile_name: str,
     config_path: Path | None,
     trash_copies: bool,
     dry_run: bool,
+    lock_timeout: float,
 ) -> None:
     """Remove a profile from the config, optionally trashing its copies."""
-    try:
-        cfg = load_config(config_path)
-        profile = cfg.get_profile(profile_name)
-    except KeyError as exc:
-        message = str(exc.args[0]) if exc.args else str(exc)
-        console.print(f"[red]{escape(message)}[/red]")
-        raise SystemExit(1) from exc
-    except (FileNotFoundError, ValueError) as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise SystemExit(1) from exc
-
+    cfg, profile = _load_profile_for_remove(config_path, profile_name)
     cfg_path = cfg.config_path or config_path or Path.cwd() / DEFAULT_CONFIG_NAME
-    other_targets = {
-        os.path.realpath(target.path)
-        for name, other in cfg.profiles.items()
-        if name != profile.name
-        for target in other.targets
-    }
-    locations = [
-        target
-        for target in profile.targets
-        if os.path.realpath(target.path) not in other_targets
-    ]
-    plan = None
-    removed = []
-    if trash_copies and locations:
-        plan = plan_removals(locations, stale_only=False, action="remove")
-        if not dry_run:
-            snapshots = (
-                [(cfg_path, cfg_path.read_text(encoding="utf-8"))]
-                if cfg_path.is_file()
-                else []
-            )
-            with trash_batch(lock_paths=[lock_path(cfg_path)]):
-                removed = apply_removals(plan.items, config_snapshots=snapshots)
-
     if dry_run:
+        locations = _profile_removal_locations(cfg, profile)
+        plan = (
+            plan_removals(locations, stale_only=False, action="remove")
+            if trash_copies and locations
+            else None
+        )
         console.print(
             f"[cyan]Would remove[/cyan] profile '{escape(profile.name)}' "
             f"from {escape(str(cfg_path))}"
@@ -1486,33 +1529,49 @@ def remove_cmd(
             )
         return
 
-    del cfg.profiles[profile.name]
-    if cfg.profiles:
-        if cfg.default_profile not in cfg.profiles:
-            cfg.default_profile = next(iter(cfg.profiles))
-        save_config(cfg, cfg_path)
-        console.print(
-            f"{OK} Removed profile '{escape(profile.name)}' "
-            f"from {escape(str(cfg_path))}"
-        )
-    else:
-        cfg_path.unlink()
-        console.print(
-            f"{OK} Removed profile '{escape(profile.name)}' and deleted "
-            f"{escape(str(cfg_path))}"
-        )
-        if cfg_path.parent.name == ".skill-bridge" and not any(
-            cfg_path.parent.iterdir()
-        ):
-            cfg_path.parent.rmdir()
-    if plan is not None:
-        _print_removals(
-            plan,
-            removed,
-            dry_run=False,
-            action="remove",
-            dry_run_action="would remove",
-        )
+    with exclusive_run(lock_path(cfg_path), wait=lock_timeout):
+        # Re-read under the lock, so the removal acts on the current config.
+        cfg, profile = _load_profile_for_remove(cfg_path, profile_name)
+        locations = _profile_removal_locations(cfg, profile)
+        plan = None
+        removed = []
+        if trash_copies and locations:
+            plan = plan_removals(locations, stale_only=False, action="remove")
+            snapshots = (
+                [(cfg_path, cfg_path.read_text(encoding="utf-8"))]
+                if cfg_path.is_file()
+                else []
+            )
+            with trash_batch(lock_paths=[lock_path(cfg_path)]):
+                removed = apply_removals(plan.items, config_snapshots=snapshots)
+
+        del cfg.profiles[profile.name]
+        if cfg.profiles:
+            if cfg.default_profile not in cfg.profiles:
+                cfg.default_profile = next(iter(cfg.profiles))
+            save_config(cfg, cfg_path)
+            console.print(
+                f"{OK} Removed profile '{escape(profile.name)}' "
+                f"from {escape(str(cfg_path))}"
+            )
+        else:
+            cfg_path.unlink()
+            console.print(
+                f"{OK} Removed profile '{escape(profile.name)}' and deleted "
+                f"{escape(str(cfg_path))}"
+            )
+            if cfg_path.parent.name == ".skill-bridge" and not any(
+                cfg_path.parent.iterdir()
+            ):
+                cfg_path.parent.rmdir()
+        if plan is not None:
+            _print_removals(
+                plan,
+                removed,
+                dry_run=False,
+                action="remove",
+                dry_run_action="would remove",
+            )
 
 
 def _trash_error(exc: TrashError, *, as_json: bool) -> SystemExit:
