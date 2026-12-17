@@ -22,6 +22,9 @@ Every major coding agent now uses the same core format: a folder with `SKILL.md`
 | Delete copies whose source was deleted or renamed | `skill-bridge sync --prune` |
 | Remove everything Skill Bridge added to a harness | `skill-bridge uninstall --harness hermes` |
 | Recover removed copies from the trash | `skill-bridge restore` |
+| Undo the last operation | `skill-bridge undo` |
+| Empty or cap the trash | `skill-bridge restore --empty` / `--max-size SIZE` |
+| Remove a profile and optionally trash its copies | `skill-bridge remove <profile> --trash-copies` |
 | Check for stale, out-of-sync, conflicted and lossy skills | `skill-bridge doctor` |
 | Live watch mode | `skill-bridge watch` |
 | Batch all skills | `skill-bridge batch ~/.claude/skills --all-agents` |
@@ -696,10 +699,69 @@ skill-bridge restore --dry-run
 
 A restore puts the copy back at its original path and removes that entry from
 the trash. If a copy is already there, restore keeps both and exits 1 unless
-`--force` is passed; `--force` replaces the copy that is there. `--all` restores
-every entry, and `--dry-run` shows what would be restored without changing
-anything. The trash lives under the cache directory in `trash/`; set
-`SKILL_BRIDGE_TRASH_DIR` to move it. `cache prune` never deletes the trash.
+`--force` is passed; `--force` saves the copy it replaces in the trash first
+and then replaces it. `--all` restores every entry, and `--dry-run` shows what
+would be restored without changing anything. The trash lives under the cache
+directory in `trash/`; set `SKILL_BRIDGE_TRASH_DIR` to move it. `cache prune`
+never deletes the trash.
+
+Every overwrite saves the old copy first: `sync` refreshes, conflict resolution,
+`--force` in `convert`, `adopt`, `reverse`, `batch` and `install`, and a forced
+`restore` or `undo`. A forced restore saves the copy it replaces as a new trash
+entry first, whether that copy is a skill folder, a single file or a symbolic
+link. It also saves any config file it replaces: with the replaced copy when
+that is a folder, or as a file entry of its own when there is no folder copy to
+hold it. A restore stages its copy beside the skills folder and swaps it into
+place, so a failed restore leaves the copy that was there untouched, and its
+output names the trash ids that saved what it replaced.
+`uninstall` also saves the config file. Restoring an entry from `uninstall` puts
+a deleted config file back, so the profile and target are managed again. When
+the config file still exists, a restore adds the missing profiles and targets
+from the saved config to it and keeps the other profiles and edits; `--force`
+replaces the config file with the saved one instead.
+
+Each run saves its entries under one batch id. `skill-bridge undo` restores the
+copies saved by the most recent operation in one step. Use `--dry-run` to see
+what it would restore, `--force` to replace copies already there, and `--json`
+for a machine-readable report:
+
+```bash
+skill-bridge undo
+skill-bridge undo --dry-run
+skill-bridge undo --force --json
+```
+
+`skill-bridge remove <profile>` removes one profile from the config. With
+`--trash-copies`, it also moves generated copies in that profile's targets to
+the trash. Targets shared with another profile are left alone. `--dry-run`
+shows what would change.
+
+The trash keeps at most 100 MiB, 200 entries, and entries up to 30 days old by
+default. Each new entry removes old or extra entries to fit, but keeps the
+newest entry even if it alone exceeds a limit. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
+`SKILL_BRIDGE_TRASH_MAX_ENTRIES`, and `SKILL_BRIDGE_TRASH_MAX_AGE` to change the
+limits. To clean the trash now:
+
+```bash
+skill-bridge restore --empty
+skill-bridge restore --max-size 50MB
+skill-bridge restore --older-than 30d --max-entries 100
+skill-bridge trash empty
+skill-bridge trash prune --max-size 50MB
+skill-bridge trash prune --older-than 30d --max-entries 100
+```
+
+`--empty` removes every entry. `--max-size SIZE` removes the oldest entries
+until the trash fits SIZE. `--older-than AGE` removes entries older than AGE,
+and `--max-entries N` keeps only the N newest entries. All accept `--dry-run`.
+Sizes accept B, KB, MB, GB and TB (and KiB, MiB, GiB and TiB). Ages accept s,
+m, h, d and w. `skill-bridge trash list`, `trash empty` and `trash prune` do the
+same as the `restore` options. Trash changes take one lock, so a restore cannot
+run while another run is pruning or writing entries. `restore --json`,
+`undo --json`, and `trash list|empty|prune --json` print JSON reports; `restore
+--json` and `undo --json` give the ids that saved what they replaced under
+`replaced`. `sync --json` and `uninstall` include the trash id when an old copy
+was saved.
 
 ## Reverse conversion
 
@@ -741,7 +803,10 @@ skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harness> | --keep-merge | --accept] [--lock-timeout S]
-skill-bridge restore [ENTRY ... | --all] [--force] [--dry-run]   # list trash or put copies back
+skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--force] [--dry-run] [--json]   # list, restore or clean the trash
+skill-bridge undo [--force] [--dry-run] [--json]   # restore the last operation's saved copies
+skill-bridge trash list|empty|prune [--max-size SIZE] [--older-than AGE] [--max-entries N] [--dry-run] [--json]   # inspect or clean the trash
+skill-bridge remove <profile> [-c PATH] [--trash-copies] [--dry-run]   # remove a profile and optionally trash its copies
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
 skill-bridge uninstall (--harness <fmt> | --all) [--scope ...] [--config PATH] [--stale-only] [--dry-run]

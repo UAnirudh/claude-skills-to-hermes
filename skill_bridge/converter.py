@@ -18,7 +18,8 @@ from skill_bridge.provenance import (
     tree_hash,
     write_marker,
 )
-from skill_bridge.utils import slugify_name
+from skill_bridge.trash import TrashError, snapshot_copy, trash_batch
+from skill_bridge.utils import STAGING_PREFIX, slugify_name
 from skill_bridge.validator import validate_skill
 
 
@@ -29,8 +30,6 @@ def default_output_root(fmt: AgentFormat, base: Path | None = None) -> Path:
     return root / exporter.default_output_subdir
 
 
-#: Prefix of the directory a conversion stages in before renaming it into place.
-STAGING_PREFIX = ".skill-bridge-tmp-"
 #: How long a staging holder may linger before it is surely a crashed run's.
 STAGING_MAX_AGE = 24 * 60 * 60
 
@@ -108,6 +107,7 @@ def convert_skill(
     provenance: Path | None = None,
     local_changes: bool = False,
     protect_existing: bool = False,
+    trash_action: str = "convert",
 ) -> ConversionResult:
     """Convert one skill directory into ``target_format``.
 
@@ -164,8 +164,29 @@ def convert_skill(
                 if not existing.generated
                 else "a copy edited by hand"
             )
+        trash_entry = None
+        if existing is not None:
+            reason = (
+                f"replaced {replaced}"
+                if replaced is not None
+                else "refreshed from its source"
+            )
+            with trash_batch():
+                try:
+                    trash_entry = snapshot_copy(
+                        final_dir,
+                        target_format=target_format,
+                        reason=reason,
+                        action=trash_action,
+                        source_path=recorded,
+                    )
+                except (OSError, TrashError) as exc:
+                    raise OSError(
+                        f"could not save {final_dir} to the trash before replacing it: {exc}"
+                    ) from exc
         _swap_into_place(Path(result.output_dir), final_dir, holder=holder)
         result.replaced = replaced
+        result.trash_id = trash_entry.id if trash_entry is not None else None
     finally:
         shutil.rmtree(holder, ignore_errors=True)
 
@@ -462,15 +483,17 @@ def convert_batch(
             raise ExistingCopiesError(refusals)
 
     results: list[ConversionResult] = []
-    for fmt, out in placements:
-        for skill_dir in skills:
-            results.append(
-                convert_skill(
-                    skill_dir,
-                    fmt,
-                    out,
-                    validate=validate,
-                    protect_existing=protect_existing,
+    with trash_batch():
+        for fmt, out in placements:
+            for skill_dir in skills:
+                results.append(
+                    convert_skill(
+                        skill_dir,
+                        fmt,
+                        out,
+                        validate=validate,
+                        protect_existing=protect_existing,
+                        trash_action="batch",
+                    )
                 )
-            )
     return results

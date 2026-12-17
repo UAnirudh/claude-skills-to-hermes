@@ -131,3 +131,5 @@ class ConversionResult:
     #: What a run replaced at ``output_dir``: "a hand-written skill", or
     #: "a copy edited by hand". None when nothing was replaced.
     replaced: str | None = None
+    #: The trash entry that holds the copy this run replaced, if any.
+    trash_id: str | None = None

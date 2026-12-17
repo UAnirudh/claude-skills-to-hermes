@@ -34,7 +34,7 @@ from skill_bridge.provenance import (
     tree_hash,
 )
 from skill_bridge.prune import recorded_source
-from skill_bridge.trash import TrashError, snapshot_copy
+from skill_bridge.trash import TrashError, snapshot_copy, trash_batch
 
 #: git's markers as `merge_trees` writes them: the opener and closer carry the
 #: side they come from, and the middle line is bare.
@@ -406,16 +406,17 @@ def apply_resolution(
     snapshots = []
     choice = "both sides" if keep_merge else keep
     try:
-        for copy, _ in planned:
-            snapshots.append(
-                snapshot_copy(
-                    copy.skill_dir,
-                    target_format=copy.target_format,
-                    reason=f"conflict resolution: kept {choice}",
-                    action="conflict",
-                    source_path=recorded_source(copy.skill_dir),
+        with trash_batch():
+            for copy, _ in planned:
+                snapshots.append(
+                    snapshot_copy(
+                        copy.skill_dir,
+                        target_format=copy.target_format,
+                        reason=f"conflict resolution: kept {choice}",
+                        action="conflict",
+                        source_path=recorded_source(copy.skill_dir),
+                    )
                 )
-            )
     except (OSError, TrashError) as exc:
         for entry in snapshots:
             shutil.rmtree(entry.entry_dir, ignore_errors=True)

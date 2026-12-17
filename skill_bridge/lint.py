@@ -31,14 +31,12 @@ from skill_bridge.formats.base import load_exporters
 from skill_bridge.models import AgentFormat
 from skill_bridge.parser import parse_frontmatter
 from skill_bridge.provenance import is_bridge_generated, read_marker
+from skill_bridge.utils import STAGING_PREFIX
 from skill_bridge.validator import NAME_RE
 
 SKILL_FILE = "SKILL.md"
 MAX_NAME = 64
 MAX_DESCRIPTION = 1024
-
-#: Prefix of a staging directory a killed conversion may have left behind.
-STAGING_PREFIX = ".skill-bridge-tmp-"
 
 ERROR = "error"
 WARNING = "warning"

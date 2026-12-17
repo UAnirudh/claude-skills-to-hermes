@@ -11,31 +11,48 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 import yaml
 from click.testing import CliRunner
 
-from skill_bridge import cache, cli
+from skill_bridge import cache, cli, trash
 from skill_bridge.cli import main
-from skill_bridge.config import SkillLocation, SyncProfile
+from skill_bridge.config import SkillLocation, SyncProfile, load_config
 from skill_bridge.conflicts import apply_resolution, find_conflicts
 from skill_bridge.models import AgentFormat
 from skill_bridge.prune import apply_removals, plan_removals
 from skill_bridge.sync import run_prune, run_sync, sync_profile
 from skill_bridge.trash import (
     COPY_DIRNAME,
+    INTENT_FILENAME,
+    MAX_BYTES,
     META_FILENAME,
     TRASH_ENV,
+    TRASH_MAX_AGE_ENV,
+    TRASH_MAX_BYTES_ENV,
+    TRASH_MAX_ENTRIES_ENV,
     TrashError,
+    empty_trash,
     find_entry,
     list_trash,
+    parse_age,
+    parse_size,
+    prune_trash,
     restore_entries,
     restore_entry,
     snapshot_copy,
     trash_copy,
+    trash_entry_size,
+    trash_lock_path,
+    trash_max_age,
+    trash_max_bytes,
+    trash_max_entries,
     trash_root,
+    trash_size,
+    undo_last,
 )
 
 SKILL = (
@@ -67,10 +84,26 @@ def write_skill(root: Path, name: str, *, body: str = "# Demo\n") -> Path:
     return skill_dir
 
 
+def _set_trashed_at(entry, when: datetime) -> None:
+    meta = entry.entry_dir / META_FILENAME
+    data = json.loads(meta.read_text(encoding="utf-8"))
+    data["trashed-at"] = when.astimezone(timezone.utc).isoformat(timespec="seconds")
+    meta.write_text(json.dumps(data), encoding="utf-8")
+
+
+def write_profiles_config(
+    tmp_path: Path, profiles: dict, *, default: str = "test"
+) -> Path:
+    config = {"default_profile": default, "profiles": profiles}
+    path = tmp_path / "skill-bridge.yaml"
+    path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    return path
+
+
 def write_config(tmp_path: Path, source: Path, target: Path) -> Path:
-    config = {
-        "default_profile": "test",
-        "profiles": {
+    return write_profiles_config(
+        tmp_path,
+        {
             "test": {
                 "source": {"format": "generic", "path": str(source)},
                 "targets": [{"format": "hermes", "path": str(target)}],
@@ -78,10 +111,7 @@ def write_config(tmp_path: Path, source: Path, target: Path) -> Path:
                 "validate": True,
             }
         },
-    }
-    path = tmp_path / "skill-bridge.yaml"
-    path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    return path
+    )
 
 
 def _edit(path: Path, old: str, new: str, seen_at: int) -> None:
@@ -285,7 +315,7 @@ def test_conflict_resolution_saves_old_copies_and_restore_force_brings_markers_b
     assert "skill-bridge restore" in result.output
     for root in (claude, hermes):
         assert "<<<<<<<" not in (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
-    entries = list_trash()
+    entries = [entry for entry in list_trash() if entry.action == "conflict"]
     assert len(entries) == 2
     assert {entry.action for entry in entries} == {"conflict"}
     assert all("kept claude-code" in entry.reason for entry in entries)
@@ -296,13 +326,13 @@ def test_conflict_resolution_saves_old_copies_and_restore_force_brings_markers_b
     with pytest.raises(TrashError, match="already exists"):
         restore_entry(claude_entry)
     assert "<<<<<<<" not in (claude / "demo" / "SKILL.md").read_text(encoding="utf-8")
-    assert len(list_trash()) == 2
+    assert len([entry for entry in list_trash() if entry.action == "conflict"]) == 2
 
     restore_entry(claude_entry, force=True)
 
     assert "<<<<<<<" in (claude / "demo" / "SKILL.md").read_text(encoding="utf-8")
     assert "<<<<<<<" not in (hermes / "demo" / "SKILL.md").read_text(encoding="utf-8")
-    assert len(list_trash()) == 1
+    assert len([entry for entry in list_trash() if entry.action == "conflict"]) == 1
 
 
 def test_restore_refuses_a_collision_and_force_replaces_the_copy(tmp_path):
@@ -324,7 +354,11 @@ def test_restore_refuses_a_collision_and_force_replaces_the_copy(tmp_path):
     restore_entry(entry, force=True)
 
     assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
-    assert list_trash() == []
+    replaced = list_trash()
+    assert len(replaced) == 1
+    assert replaced[0].action == "restore"
+    assert replaced[0].original_path == source.resolve()
+    assert "# New" in (replaced[0].copy_dir / "SKILL.md").read_text(encoding="utf-8")
 
 
 def test_restore_force_replaces_a_file_at_the_original_path(tmp_path):
@@ -342,6 +376,186 @@ def test_restore_force_replaces_a_file_at_the_original_path(tmp_path):
 
     assert source.is_dir()
     assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
+    replaced = list_trash()
+    assert len(replaced) == 1
+    assert replaced[0].kind == "file"
+    assert replaced[0].action == "restore"
+    assert replaced[0].original_path == source.resolve()
+    assert replaced[0].copy_dir.read_text(encoding="utf-8") == "not a directory\n"
+
+    restore_entry(replaced[0], force=True)
+
+    assert source.is_file()
+    assert source.read_text(encoding="utf-8") == "not a directory\n"
+
+
+def test_restore_force_saves_the_replaced_copy_and_undo_brings_it_back(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    write_skill(source.parent, "demo", body="# New\n")
+
+    restore_entries([entry], force=True)
+
+    assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
+    replaced = list_trash()
+    assert len(replaced) == 1
+    assert replaced[0].action == "restore"
+    assert replaced[0].original_path == source.resolve()
+    assert replaced[0].batch_id
+    assert "# New" in (replaced[0].copy_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert list(tmp_path.glob(".skill-bridge-tmp-*")) == []
+
+    undo_last(force=True)
+
+    assert "# New" in (source / "SKILL.md").read_text(encoding="utf-8")
+    after_undo = list_trash()
+    assert [item.action for item in after_undo] == ["restore"]
+    assert "# Old" in (after_undo[0].copy_dir / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_forced_restore_keeps_the_config_it_replaces_with_the_old_copy(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("old-config\n", encoding="utf-8")
+    entry = snapshot_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="uninstall",
+        action="uninstall",
+        config_snapshots=[(config, "snapshot-config\n")],
+    )
+    write_skill(source.parent, "demo", body="# New\n")
+    config.write_text("new-config\n", encoding="utf-8")
+
+    restore_entry(entry, force=True)
+
+    assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert config.read_text(encoding="utf-8") == "snapshot-config\n"
+    replaced = list_trash()
+    assert len(replaced) == 1
+    assert replaced[0].config_snapshots == ((config, "new-config\n"),)
+
+    restore_entry(replaced[0], force=True)
+
+    assert "# New" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert config.read_text(encoding="utf-8") == "new-config\n"
+
+
+def test_forced_restore_rolls_back_when_a_config_cannot_be_written(
+    tmp_path, monkeypatch
+):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("current-config\n", encoding="utf-8")
+    entry = snapshot_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="uninstall",
+        action="uninstall",
+        config_snapshots=[(config, "snapshot-config\n")],
+    )
+    write_skill(source.parent, "demo", body="# New\n")
+    original = trash.atomic_write_text
+
+    def broken(path, text):
+        if Path(path) == config:
+            raise OSError("disk full")
+        original(path, text)
+
+    monkeypatch.setattr(trash, "atomic_write_text", broken)
+    with pytest.raises(TrashError, match="could not restore"):
+        restore_entry(entry, force=True)
+
+    assert "# New" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert config.read_text(encoding="utf-8") == "current-config\n"
+    assert [item.id for item in list_trash()] == [entry.id]
+    assert list(tmp_path.glob(".skill-bridge-tmp-*")) == []
+
+
+def test_forced_restore_removes_its_trash_copy_when_staging_fails(
+    tmp_path, monkeypatch
+):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    write_skill(source.parent, "demo", body="# New\n")
+
+    def broken(destination):
+        raise OSError("no space")
+
+    monkeypatch.setattr(trash, "_create_restore_staging", broken)
+    with pytest.raises(TrashError, match="could not restore"):
+        restore_entry(entry, force=True)
+
+    assert "# New" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert [item.id for item in list_trash()] == [entry.id]
+
+
+def test_restore_force_replaces_a_symlink_without_changing_its_target(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    target = write_skill(tmp_path / "elsewhere", "real", body="# Real\n")
+    try:
+        source.symlink_to(target, target_is_directory=True)
+    except OSError:  # pragma: no cover - Windows without symlink rights
+        pytest.skip("symlinks unavailable on this platform")
+    mode = target.stat().st_mode & 0o777
+
+    restore_entry(entry, force=True)
+
+    assert source.is_dir() and not source.is_symlink()
+    assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert "# Real" in (target / "SKILL.md").read_text(encoding="utf-8")
+    assert target.stat().st_mode & 0o777 == mode
+    replaced = list_trash()
+    assert len(replaced) == 1
+    assert replaced[0].kind == "file"
+    assert replaced[0].copy_dir.is_symlink()
+    assert replaced[0].original_path == source.parent.resolve() / source.name
+    assert os.readlink(replaced[0].copy_dir) == str(target)
+
+
+def test_forced_restore_saves_a_config_it_replaces_without_a_copy(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("current-config\n", encoding="utf-8")
+    entry = snapshot_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="uninstall",
+        action="uninstall",
+        config_snapshots=[(config, "snapshot-config\n")],
+    )
+    shutil.rmtree(source)
+    config.write_text("new-config\n", encoding="utf-8")
+
+    restore_entry(entry, force=True)
+
+    assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert config.read_text(encoding="utf-8") == "snapshot-config\n"
+    saved = list_trash()
+    assert len(saved) == 1
+    assert saved[0].kind == "file"
+    assert saved[0].target_format == "config"
+    assert saved[0].copy_dir.read_text(encoding="utf-8") == "new-config\n"
+
+    undo_last(force=True)
+
+    assert config.read_text(encoding="utf-8") == "new-config\n"
 
 
 def test_restore_all_and_dry_run(tmp_path, monkeypatch):
@@ -465,7 +679,10 @@ def test_snapshot_copy_leaves_the_original_and_restore_removes_the_entry(tmp_pat
     restore_entry(entry, force=True)
 
     assert "# Snapshot" in (source / "SKILL.md").read_text(encoding="utf-8")
-    assert list_trash() == []
+    replaced = list_trash()
+    assert entry.id not in [item.id for item in replaced]
+    assert len(replaced) == 1
+    assert replaced[0].action == "restore"
 
 
 def test_list_trash_ignores_damaged_entries(tmp_path):
@@ -489,6 +706,39 @@ def test_list_trash_ignores_damaged_entries(tmp_path):
     not_a_dir = root / "file.txt"
     not_a_dir.write_text("x", encoding="utf-8")
 
+    assert list_trash() == []
+
+
+def test_a_copy_moved_before_metadata_is_written_is_still_listed(tmp_path, monkeypatch):
+    source = write_skill(tmp_path / "src", "demo", body="# Crash\n")
+
+    def interrupted(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("skill_bridge.trash._write_meta", interrupted)
+
+    with pytest.raises(OSError, match="disk full"):
+        trash_copy(
+            source,
+            target_format=AgentFormat.HERMES,
+            reason="created by skill-bridge",
+            action="uninstall",
+        )
+
+    assert not source.exists()
+    entries = list_trash()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.skill_name == "demo"
+    assert entry.original_path == source.resolve()
+    assert entry.action == "uninstall"
+    assert (entry.copy_dir / "SKILL.md").is_file()
+    assert not (entry.entry_dir / META_FILENAME).exists()
+    assert (entry.entry_dir / INTENT_FILENAME).is_file()
+
+    restore_entry(entry)
+
+    assert "# Crash" in (source / "SKILL.md").read_text(encoding="utf-8")
     assert list_trash() == []
 
 
@@ -543,7 +793,7 @@ def test_conflict_resolution_keeps_copies_when_the_trash_fails(tmp_path, monkeyp
         (root / "demo" / "SKILL.md").read_text(encoding="utf-8")
         for root in (claude, hermes)
     ] == before
-    assert list_trash() == []
+    assert [entry for entry in list_trash() if entry.action == "conflict"] == []
 
 
 def test_restore_listing_keeps_brackets_in_a_skill_name(tmp_path, monkeypatch):
@@ -562,6 +812,234 @@ def test_restore_listing_keeps_brackets_in_a_skill_name(tmp_path, monkeypatch):
     assert "demo [draft]" in result.output
 
 
+def test_parse_size_accepts_units_and_rejects_bad_values():
+    assert parse_size("0") == 0
+    assert parse_size("1024") == 1024
+    assert parse_size("1KB") == 1024
+    assert parse_size("1.5 MiB") == int(1.5 * 1024**2)
+    assert parse_size("2GB") == 2 * 1024**3
+    with pytest.raises(ValueError, match="invalid size"):
+        parse_size("10XB")
+    with pytest.raises(ValueError, match="invalid size"):
+        parse_size("10i")
+
+
+def test_trash_max_bytes_falls_back_when_env_is_invalid(monkeypatch):
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "not-a-size")
+    assert trash_max_bytes() == MAX_BYTES
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "2KB")
+    assert trash_max_bytes() == 2048
+
+
+def test_restore_empty_removes_all_entries_and_supports_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    for name in ("one", "two"):
+        source = write_skill(tmp_path / name, name)
+        trash_copy(
+            source,
+            target_format=AgentFormat.HERMES,
+            reason="created by skill-bridge",
+            action="uninstall",
+        )
+    assert trash_size() > 0
+
+    preview = CliRunner().invoke(main, ["restore", "--empty", "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    assert "Would empty 2 copy(ies)" in preview.output
+    assert "freeing" in preview.output
+    assert len(list_trash()) == 2
+
+    result = CliRunner().invoke(main, ["restore", "--empty"])
+    assert result.exit_code == 0, result.output
+    assert "Emptied 2 copy(ies)" in result.output
+    assert list_trash() == []
+
+    again = CliRunner().invoke(main, ["restore", "--empty"])
+    assert again.exit_code == 0, again.output
+    assert "Trash is empty." in again.output
+
+
+def test_restore_max_size_removes_oldest_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    for name in ("old", "new"):
+        source = write_skill(tmp_path / name, name, body="x" * 2000)
+        trash_copy(
+            source,
+            target_format=AgentFormat.HERMES,
+            reason="created by skill-bridge",
+            action="uninstall",
+        )
+    entries = list_trash()
+    newest = entries[0]
+    limit = trash_entry_size(newest)
+
+    preview = CliRunner().invoke(
+        main, ["restore", "--max-size", f"{limit}B", "--dry-run"]
+    )
+    assert preview.exit_code == 0, preview.output
+    assert "Would remove 1 copy(ies)" in preview.output
+    assert len(list_trash()) == 2
+
+    result = CliRunner().invoke(main, ["restore", "--max-size", f"{limit}B"])
+    assert result.exit_code == 0, result.output
+    assert "Removed 1 copy(ies)" in result.output
+    assert [entry.id for entry in list_trash()] == [newest.id]
+
+    again = CliRunner().invoke(main, ["restore", "--max-size", f"{limit}B"])
+    assert again.exit_code == 0, again.output
+    assert "Nothing to prune." in again.output
+
+
+def test_automatic_trash_cap_removes_oldest_entry(tmp_path, monkeypatch):
+    first = write_skill(tmp_path / "one", "old", body="x" * 2000)
+    first_entry = trash_copy(
+        first,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    limit = trash_entry_size(first_entry)
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, f"{limit}B")
+
+    second = write_skill(tmp_path / "two", "new", body="y" * 2000)
+    second_entry = trash_copy(
+        second,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    assert [entry.id for entry in list_trash()] == [second_entry.id]
+    assert not first_entry.entry_dir.exists()
+
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "0B")
+    third = write_skill(tmp_path / "three", "newest", body="z" * 2000)
+    third_entry = trash_copy(
+        third,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    assert [entry.id for entry in list_trash()] == [third_entry.id]
+
+
+def test_trash_group_lists_and_empties(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "demo")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+
+    listed = CliRunner().invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert entry.id in listed.output
+    assert "demo (hermes)" in listed.output
+
+    emptied = CliRunner().invoke(main, ["trash", "empty"])
+    assert emptied.exit_code == 0, emptied.output
+    assert "Emptied 1 copy(ies)" in emptied.output
+    assert list_trash() == []
+
+
+def test_trash_group_prune_removes_oldest(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    for name in ("old", "new"):
+        source = write_skill(tmp_path / name, name, body="x" * 2000)
+        trash_copy(
+            source,
+            target_format=AgentFormat.HERMES,
+            reason="created by skill-bridge",
+            action="uninstall",
+        )
+    newest = list_trash()[0]
+    limit = trash_entry_size(newest)
+
+    preview = CliRunner().invoke(
+        main, ["trash", "prune", "--max-size", f"{limit}B", "--dry-run"]
+    )
+    assert preview.exit_code == 0, preview.output
+    assert "Would remove 1 copy(ies)" in preview.output
+    assert len(list_trash()) == 2
+
+    result = CliRunner().invoke(main, ["trash", "prune", "--max-size", f"{limit}B"])
+    assert result.exit_code == 0, result.output
+    assert "Removed 1 copy(ies)" in result.output
+    assert [entry.id for entry in list_trash()] == [newest.id]
+
+
+def test_empty_trash_removes_incomplete_entries(tmp_path):
+    source = write_skill(tmp_path / "src", "demo")
+    trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    incomplete = trash_root() / "incomplete"
+    (incomplete / COPY_DIRNAME).mkdir(parents=True)
+    (incomplete / COPY_DIRNAME / "file.txt").write_text("x", encoding="utf-8")
+
+    removed = empty_trash()
+
+    assert len(removed) == 1
+    assert list(trash_root().iterdir()) == []
+
+
+def test_prune_trash_keeps_newest_when_it_alone_exceeds_limit(tmp_path):
+    source = write_skill(tmp_path / "src", "demo")
+    trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+
+    assert prune_trash(max_bytes=0, keep_newest=True) == []
+    assert len(list_trash()) == 1
+
+    removed = prune_trash(max_bytes=0)
+    assert len(removed) == 1
+    assert list_trash() == []
+    with pytest.raises(ValueError, match="negative"):
+        prune_trash(max_bytes=-1)
+
+
+def test_restore_cleanup_options_conflict(tmp_path):
+    source = write_skill(tmp_path / "src", "demo")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+
+    both = CliRunner().invoke(main, ["restore", "--all", "--empty"])
+    assert both.exit_code == 2
+    assert "Use one of --all, --empty or --max-size" in both.output
+
+    with_entry = CliRunner().invoke(main, ["restore", "--empty", entry.id])
+    assert with_entry.exit_code == 2
+    assert "Use --empty or entry ids, not both" in with_entry.output
+
+    max_entry = CliRunner().invoke(main, ["restore", "--max-size", "1MB", entry.id])
+    assert max_entry.exit_code == 2
+    assert "Use --max-size or entry ids, not both" in max_entry.output
+
+    empty_max = CliRunner().invoke(main, ["restore", "--empty", "--max-size", "1MB"])
+    assert empty_max.exit_code == 2
+    assert "Use one of --all, --empty or --max-size" in empty_max.output
+
+    bad = CliRunner().invoke(main, ["restore", "--max-size", "nope"])
+    assert bad.exit_code == 2
+    assert "invalid size" in bad.output
+
+    negative = CliRunner().invoke(main, ["restore", "--max-entries=-1"])
+    assert negative.exit_code == 2
+    assert "must be zero or more" in negative.output
+
+
 def test_apply_resolution_directly_saves_a_snapshot(tmp_path):
     _config, claude, hermes = conflicted_project(tmp_path)
     copies = find_conflicts(
@@ -574,5 +1052,597 @@ def test_apply_resolution_directly_saves_a_snapshot(tmp_path):
     resolved = apply_resolution(copies, keep="hermes")
 
     assert len(resolved) == 2
+    entries = [entry for entry in list_trash() if entry.action == "conflict"]
+    assert len(entries) == 2
+    assert all(entry.action == "conflict" for entry in entries)
+
+
+def test_sync_refresh_saves_replaced_copy_to_trash(tmp_path):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo", body="# First\n")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+
+    write_skill(source, "demo", body="# Second\n")
+    run_sync(config_path=config)
+
+    entries = [entry for entry in list_trash() if entry.action == "sync"]
+    assert len(entries) == 1
+    assert entries[0].original_path == (target / "demo").resolve()
+    assert entries[0].batch_id
+    assert "# Second" in (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+    restore_entry(entries[0], force=True)
+    assert "# First" in (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_convert_force_saves_replaced_copy_to_trash(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# First\n")
+    out = tmp_path / "out"
+    runner = CliRunner()
+
+    first = runner.invoke(
+        main, ["convert", str(source), "--to", "hermes", "-o", str(out), "--force"]
+    )
+    assert first.exit_code == 0, first.output
+
+    write_skill(source.parent, "demo", body="# Second\n")
+    second = runner.invoke(
+        main, ["convert", str(source), "--to", "hermes", "-o", str(out), "--force"]
+    )
+    assert second.exit_code == 0, second.output
+
+    entries = [entry for entry in list_trash() if entry.action == "convert"]
+    assert len(entries) == 1
+    assert "# First" in (entries[0].copy_dir / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_restore_puts_back_profile_config_after_uninstall(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "uninstall",
+            "--harness",
+            "hermes",
+            "--to-path",
+            str(target),
+            "--config",
+            str(config),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert not config.exists()
+    entry = next(entry for entry in list_trash() if entry.action == "uninstall")
+    assert entry.config_snapshots
+    assert entry.id in result.output
+
+    restore_entry(entry)
+    assert config.exists()
+    assert "test" in load_config(config).profiles
+
+
+def test_remove_profile_can_trash_copies_and_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    runner = CliRunner()
+
+    preview = runner.invoke(
+        main,
+        [
+            "remove",
+            "test",
+            "--config",
+            str(config),
+            "--trash-copies",
+            "--dry-run",
+        ],
+    )
+    assert preview.exit_code == 0, preview.output
+    assert "Would remove profile 'test'" in preview.output
+    assert config.exists()
+    assert (target / "demo").is_dir()
+
+    result = runner.invoke(
+        main,
+        ["remove", "test", "--config", str(config), "--trash-copies"],
+    )
+    assert result.exit_code == 0, result.output
+    assert not config.exists()
+    assert not (target / "demo").exists()
+    entry = next(entry for entry in list_trash() if entry.action == "remove")
+    restore_entry(entry)
+    assert (target / "demo").is_dir()
+
+
+def test_undo_restores_newest_batch_of_sync_entries(tmp_path):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "one", body="# First one\n")
+    write_skill(source, "two", body="# First two\n")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+
+    write_skill(source, "one", body="# Second one\n")
+    write_skill(source, "two", body="# Second two\n")
+    run_sync(config_path=config)
+
+    entries = [entry for entry in list_trash() if entry.action == "sync"]
+    assert len(entries) == 2
+    assert len({entry.batch_id for entry in entries}) == 1
+
+    restored = undo_last(force=True)
+
+    assert len(restored) == 2
+    assert [entry for entry in list_trash() if entry.action == "sync"] == []
+    assert "# First one" in (target / "one" / "SKILL.md").read_text(encoding="utf-8")
+    assert "# First two" in (target / "two" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_parse_age_and_trash_limits(monkeypatch):
+    assert parse_age("30d") == timedelta(days=30)
+    assert parse_age("12h") == timedelta(hours=12)
+    with pytest.raises(ValueError, match="invalid age"):
+        parse_age("30x")
+
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "5")
+    assert trash_max_entries() == 5
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "nope")
+    assert trash_max_entries() == 200
+    monkeypatch.setenv(TRASH_MAX_AGE_ENV, "7d")
+    assert trash_max_age() == timedelta(days=7)
+    monkeypatch.setenv(TRASH_MAX_AGE_ENV, "nope")
+    assert trash_max_age() == timedelta(days=30)
+
+
+def test_prune_by_age_and_count_and_automatic_limits(tmp_path, monkeypatch):
+    source = tmp_path / "src"
+    entries = []
+    for name in ("old", "mid", "new"):
+        skill = write_skill(source, name)
+        entries.append(
+            trash_copy(
+                skill,
+                target_format=AgentFormat.HERMES,
+                reason="test",
+                action="test",
+            )
+        )
+    now = datetime.now(timezone.utc)
+    by_name = {entry.skill_name: entry for entry in entries}
+    _set_trashed_at(by_name["old"], now - timedelta(days=40))
+    _set_trashed_at(by_name["mid"], now - timedelta(days=10))
+    _set_trashed_at(by_name["new"], now)
+
+    removed = prune_trash(max_bytes=2**63, older_than=timedelta(days=30))
+    assert [entry.skill_name for entry in removed] == ["old"]
+
+    removed = prune_trash(max_bytes=2**63, max_entries=1)
+    assert [entry.skill_name for entry in removed] == ["mid"]
+    assert [entry.skill_name for entry in list_trash()] == ["new"]
+
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "1")
+    extra = write_skill(source, "extra")
+    trash_copy(
+        extra,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    assert [entry.skill_name for entry in list_trash()] == ["extra"]
+
+
+def test_restore_all_does_not_prune_entries_that_are_still_waiting(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "2")
+    source = tmp_path / "src"
+    for name in ("one", "two"):
+        skill = write_skill(source, name, body=f"# Old {name}\n")
+        trash_copy(
+            skill,
+            target_format=AgentFormat.HERMES,
+            reason="test",
+            action="test",
+        )
+        write_skill(source, name, body=f"# New {name}\n")
+    waiting = list_trash()
+    assert len(waiting) == 2
+
+    restore_entries(waiting, force=True)
+
+    assert sorted(entry.action for entry in list_trash()) == ["restore", "restore"]
+    for name in ("one", "two"):
+        assert f"# Old {name}" in (source / name / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+
+
+def test_restore_prunes_old_entries_after_a_replacement(tmp_path, monkeypatch):
+    source = tmp_path / "src"
+    older = write_skill(source, "older", body="# Older\n")
+    snapshot_copy(
+        older,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    newer = write_skill(source, "newer", body="# Newer\n")
+    new_entry = snapshot_copy(
+        newer,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
     assert len(list_trash()) == 2
-    assert all(entry.action == "conflict" for entry in list_trash())
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "1")
+
+    restore_entry(new_entry, force=True)
+
+    remaining = list_trash()
+    assert [entry.action for entry in remaining] == ["restore"]
+    assert remaining[0].skill_name == "newer"
+    assert older.is_dir()
+
+
+def test_trash_prune_cli_older_than_and_max_entries_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = tmp_path / "src"
+    entries = []
+    for name in ("old", "mid", "new"):
+        skill = write_skill(source, name)
+        entries.append(
+            trash_copy(
+                skill,
+                target_format=AgentFormat.HERMES,
+                reason="test",
+                action="test",
+            )
+        )
+    now = datetime.now(timezone.utc)
+    by_name = {entry.skill_name: entry for entry in entries}
+    _set_trashed_at(by_name["old"], now - timedelta(days=40))
+    _set_trashed_at(by_name["mid"], now - timedelta(days=10))
+    _set_trashed_at(by_name["new"], now)
+    runner = CliRunner()
+
+    aged = runner.invoke(main, ["trash", "prune", "--older-than", "30d", "--json"])
+    assert aged.exit_code == 0, aged.output
+    doc = json.loads(aged.output)
+    assert [row["skill"] for row in doc["entries"]] == ["old"]
+
+    counted = runner.invoke(main, ["trash", "prune", "--max-entries", "1", "--json"])
+    assert counted.exit_code == 0, counted.output
+    doc = json.loads(counted.output)
+    assert [row["skill"] for row in doc["entries"]] == ["mid"]
+
+
+def test_trash_removal_clears_read_only_files(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    (entry.copy_dir / "SKILL.md").chmod(0o400)
+    removed = empty_trash()
+    assert len(removed) == 1
+    assert list(trash_root().iterdir()) == []
+
+    old = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    entry = trash_copy(
+        old,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    write_skill(tmp_path / "src", "demo", body="# New\n")
+    (tmp_path / "src" / "demo" / "SKILL.md").chmod(0o400)
+    restore_entry(entry, force=True)
+    assert "# Old" in (tmp_path / "src" / "demo" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_trash_lock_path_is_outside_trash_root(tmp_path):
+    source = write_skill(tmp_path / "src", "demo")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    assert entry.entry_dir.exists()
+    assert trash_lock_path().exists()
+    assert trash_lock_path().parent == trash_root().parent
+
+
+def test_restore_and_sync_json_include_trash_ids(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo", body="# First\n")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    write_skill(source, "demo", body="# Second\n")
+    runner = CliRunner()
+
+    synced = runner.invoke(main, ["sync", "--config", str(config), "--json"])
+    assert synced.exit_code == 0, synced.output
+    document = json.loads(synced.output)
+    trash_id = document["conversions"][0]["trash"]
+    assert trash_id is not None
+    assert find_entry(trash_id).id == trash_id
+
+    listed = runner.invoke(main, ["trash", "list", "--json"])
+    assert listed.exit_code == 0, listed.output
+    assert json.loads(listed.output)["entries"][0]["id"] == trash_id
+
+    restored = runner.invoke(main, ["restore", trash_id, "--force", "--json"])
+    assert restored.exit_code == 0, restored.output
+    document = json.loads(restored.output)
+    assert document["entries"][0]["id"] == trash_id
+    assert document["entries"][0]["restored-path"] == str(target / "demo")
+    assert len(document["entries"][0]["replaced"]) == 1
+    saved_id = document["entries"][0]["replaced"][0]
+    assert find_entry(saved_id).action == "restore"
+
+
+def test_restore_and_undo_report_the_entries_that_save_what_they_replace(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo", body="# First\n")
+    config = write_config(tmp_path, source, target)
+    run_sync(config_path=config)
+    write_skill(source, "demo", body="# Second\n")
+    runner = CliRunner()
+    synced = runner.invoke(main, ["sync", "--config", str(config), "--json"])
+    assert synced.exit_code == 0, synced.output
+    first_id = json.loads(synced.output)["conversions"][0]["trash"]
+    assert first_id
+    assert "# Second" in (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+    restored = runner.invoke(main, ["restore", first_id, "--force"])
+    assert restored.exit_code == 0, restored.output
+    assert "saved what it replaced in the trash:" in restored.output
+    saved = [entry for entry in list_trash() if entry.action == "restore"]
+    assert len(saved) == 1
+    assert saved[0].id in restored.output
+    assert "# First" in (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+    undone = runner.invoke(main, ["undo", "--force", "--json"])
+    assert undone.exit_code == 0, undone.output
+    document = json.loads(undone.output)
+    replaced_ids = document["entries"][0]["replaced"]
+    assert len(replaced_ids) == 1
+    assert find_entry(replaced_ids[0]).id == replaced_ids[0]
+    assert "# Second" in (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+    restored_json = runner.invoke(
+        main, ["restore", replaced_ids[0], "--force", "--json"]
+    )
+    assert restored_json.exit_code == 0, restored_json.output
+    document = json.loads(restored_json.output)
+    assert len(document["entries"][0]["replaced"]) == 1
+    assert "# First" in (target / "demo" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_restore_adds_a_removed_profile_back_to_an_existing_config(tmp_path):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    other_source, other_target = tmp_path / "other-src", tmp_path / "other-tgt"
+    write_skill(source, "demo")
+    config = write_profiles_config(
+        tmp_path,
+        {
+            "test": {
+                "source": {"format": "generic", "path": str(source)},
+                "targets": [{"format": "hermes", "path": str(target)}],
+                "watch": True,
+                "validate": True,
+            },
+            "other": {
+                "source": {"format": "generic", "path": str(other_source)},
+                "targets": [{"format": "cursor", "path": str(other_target)}],
+                "watch": True,
+                "validate": True,
+            },
+        },
+    )
+    run_sync(profile_name="test", config_path=config)
+
+    removed = CliRunner().invoke(
+        main, ["remove", "test", "--config", str(config), "--trash-copies"]
+    )
+    assert removed.exit_code == 0, removed.output
+    after_remove = load_config(config)
+    assert "test" not in after_remove.profiles
+    assert after_remove.default_profile == "other"
+    entry = next(item for item in list_trash() if item.action == "remove")
+
+    restore_entry(entry)
+
+    merged = load_config(config)
+    assert set(merged.profiles) == {"test", "other"}
+    assert merged.default_profile == "test"
+    assert os.path.realpath(
+        merged.profiles["test"].targets[0].path
+    ) == os.path.realpath(target)
+    assert (target / "demo" / "SKILL.md").is_file()
+
+
+def test_restore_adds_a_dropped_target_back_to_its_profile(tmp_path):
+    source = tmp_path / "src"
+    hermes, cursor = tmp_path / "hermes", tmp_path / "cursor"
+    write_skill(source, "demo")
+    config = write_profiles_config(
+        tmp_path,
+        {
+            "test": {
+                "source": {"format": "generic", "path": str(source)},
+                "targets": [
+                    {"format": "hermes", "path": str(hermes)},
+                    {"format": "cursor", "path": str(cursor)},
+                ],
+                "watch": True,
+                "validate": True,
+            }
+        },
+    )
+    run_sync(config_path=config)
+    assert (hermes / "demo").is_dir() and (cursor / "demo").is_dir()
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "uninstall",
+            "--harness",
+            "hermes",
+            "--to-path",
+            str(hermes),
+            "--config",
+            str(config),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    after_uninstall = load_config(config)
+    assert [
+        target.format.value for target in after_uninstall.profiles["test"].targets
+    ] == ["cursor"]
+    entry = next(item for item in list_trash() if item.action == "uninstall")
+
+    restore_entry(entry)
+
+    merged = load_config(config)
+    formats = sorted(target.format.value for target in merged.profiles["test"].targets)
+    assert formats == ["cursor", "hermes"]
+    assert (hermes / "demo" / "SKILL.md").is_file()
+
+
+def test_restore_uninstalled_copy_adds_its_profile_and_target_back(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_profiles_config(
+        tmp_path,
+        {
+            "test": {
+                "source": {"format": "generic", "path": "src"},
+                "targets": [{"format": "hermes", "path": "tgt"}],
+                "watch": True,
+                "validate": True,
+            },
+            "other": {
+                "source": {"format": "generic", "path": "other-src"},
+                "targets": [{"format": "cursor", "path": "other-tgt"}],
+                "watch": True,
+                "validate": True,
+            },
+        },
+    )
+    run_sync(profile_name="test", config_path=config)
+    saved_text = config.read_text(encoding="utf-8")
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "uninstall",
+            "--harness",
+            "hermes",
+            "--to-path",
+            "tgt",
+            "--config",
+            "skill-bridge.yaml",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Dropped the uninstalled target" in result.output
+    after_uninstall = load_config(config)
+    assert set(after_uninstall.profiles) == {"other"}
+    assert not (target / "demo").exists()
+    entry = next(item for item in list_trash() if item.action == "uninstall")
+    assert entry.config_snapshots == ((config, saved_text),)
+
+    restore_entry(entry)
+
+    merged = load_config(config)
+    assert set(merged.profiles) == {"test", "other"}
+    assert merged.default_profile == "test"
+    assert [item.format.value for item in merged.profiles["test"].targets] == ["hermes"]
+    assert os.path.realpath(
+        merged.profiles["test"].targets[0].path
+    ) == os.path.realpath(target)
+    assert (target / "demo" / "SKILL.md").is_file()
+    assert [item.format.value for item in merged.profiles["other"].targets] == [
+        "cursor"
+    ]
+
+
+def test_restore_keeps_entry_when_existing_config_is_invalid(tmp_path):
+    source, target = tmp_path / "src", tmp_path / "tgt"
+    write_skill(source, "demo")
+    config = write_profiles_config(
+        tmp_path,
+        {
+            "test": {
+                "source": {"format": "generic", "path": str(source)},
+                "targets": [{"format": "hermes", "path": str(target)}],
+            }
+        },
+    )
+    run_sync(config_path=config)
+    removed = CliRunner().invoke(
+        main, ["remove", "test", "--config", str(config), "--trash-copies"]
+    )
+    assert removed.exit_code == 0, removed.output
+    entry = next(item for item in list_trash() if item.action == "remove")
+    broken = "profiles: [unclosed\n"
+    config.write_text(broken, encoding="utf-8")
+
+    with pytest.raises(TrashError, match="could not merge the saved config"):
+        restore_entry(entry)
+
+    assert config.read_text(encoding="utf-8") == broken
+    assert not (target / "demo").exists()
+    assert [item.id for item in list_trash()] == [entry.id]
+
+
+def test_restore_batch_checks_config_before_moving_any_copy(tmp_path):
+    normal = write_skill(tmp_path / "normal", "alpha")
+    other = write_skill(tmp_path / "other", "beta")
+    normal_entry = trash_copy(
+        normal,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+    )
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("profiles: [unclosed\n", encoding="utf-8")
+    bad_entry = snapshot_copy(
+        other,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="test",
+        config_snapshots=[(config, "profiles: {}\n")],
+    )
+    shutil.rmtree(other)
+
+    with pytest.raises(TrashError, match="could not merge the saved config"):
+        restore_entries([normal_entry, bad_entry])
+
+    assert not normal.exists()
+    assert not other.exists()
+    assert sorted(item.id for item in list_trash()) == sorted(
+        [normal_entry.id, bad_entry.id]
+    )

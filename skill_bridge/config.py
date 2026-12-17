@@ -13,6 +13,7 @@ import yaml
 from skill_bridge.agent_paths import global_skill_root, resolve_skill_path
 from skill_bridge.models import AgentFormat
 from skill_bridge.remote import GitSource, normalize_refresh_policy
+from skill_bridge.utils import atomic_write_text
 
 DEFAULT_CONFIG_NAME = "skill-bridge.yaml"
 AUTO_SOURCE_TOKENS = {"auto", "all", "*"}
@@ -408,16 +409,106 @@ def config_to_dict(config: BridgeConfig, *, base: Path | None = None) -> dict[st
     }
 
 
+def _target_identity(item: Any, base: Path | None) -> str:
+    """Stable name for one raw target entry, so a merge can spot a duplicate."""
+    try:
+        loc = SkillLocation.from_dict(item, project=base)
+    except (KeyError, TypeError, ValueError):
+        return repr(item)
+    if loc.git is not None:
+        return f"git:{loc.git.url}#{loc.git.ref}"
+    return f"{loc.format.value}:{os.path.realpath(loc.path)}"
+
+
+def _require_mapping(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise TypeError(f"{label} is not a mapping")
+    return value
+
+
+def merge_config_snapshot_text(
+    current_text: str, snapshot_text: str, *, base: Path | None = None
+) -> str | None:
+    """Add missing profiles and targets from a saved config to an existing one.
+
+    Restoring a snapshot must not throw away edits made since it was saved, so
+    an existing config only gains the profiles and targets that are missing.
+    The saved default profile comes back when the profile it names was added.
+    Returns None when nothing is missing. Raises ValueError for bad YAML and
+    TypeError for an invalid config shape, so the caller stops the restore
+    instead of treating an unreadable config as if it needed no change.
+    """
+    try:
+        current = yaml.safe_load(current_text)
+        saved = yaml.safe_load(snapshot_text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"invalid config YAML: {exc}") from exc
+    if current is None:
+        current = {}
+    current = _require_mapping(current, "current config")
+    saved = _require_mapping(saved, "saved config snapshot")
+    saved_profiles = _require_mapping(
+        saved.get("profiles"), "saved config snapshot profiles"
+    )
+    current_profiles = current.get("profiles")
+    if current_profiles is None:
+        current_profiles = {}
+        current["profiles"] = current_profiles
+    current_profiles = _require_mapping(current_profiles, "current config profiles")
+
+    changed = False
+    added_profiles: set[str] = set()
+    for name, raw_saved_profile in saved_profiles.items():
+        saved_profile = _require_mapping(raw_saved_profile, f"saved profile {name!r}")
+        if name not in current_profiles:
+            current_profiles[name] = saved_profile
+            added_profiles.add(name)
+            changed = True
+            continue
+        existing = _require_mapping(current_profiles[name], f"current profile {name!r}")
+        saved_targets = saved_profile.get("targets")
+        if saved_targets is None:
+            continue
+        if not isinstance(saved_targets, list):
+            raise TypeError(f"saved profile {name!r} targets is not a list")
+        targets = existing.get("targets")
+        if targets is None:
+            targets = []
+            existing["targets"] = targets
+        if not isinstance(targets, list):
+            raise TypeError(f"current profile {name!r} targets is not a list")
+        known = {_target_identity(target, base) for target in targets}
+        for target in saved_targets:
+            key = _target_identity(target, base)
+            if key not in known:
+                targets.append(target)
+                known.add(key)
+                changed = True
+
+    saved_default = saved.get("default_profile")
+    if (
+        isinstance(saved_default, str)
+        and saved_default in current_profiles
+        and (saved_default in added_profiles or "default_profile" not in current)
+        and current.get("default_profile") != saved_default
+    ):
+        current["default_profile"] = saved_default
+        changed = True
+    if not changed:
+        return None
+    return yaml.safe_dump(current, sort_keys=False, allow_unicode=True)
+
+
 def save_config(config: BridgeConfig, path: Path | None = None) -> Path:
     path = path or Path.cwd() / DEFAULT_CONFIG_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    atomic_write_text(
+        path,
         yaml.safe_dump(
             config_to_dict(config, base=path.parent),
             sort_keys=False,
             allow_unicode=True,
         ),
-        encoding="utf-8",
     )
     config.config_path = path
     return path
@@ -465,6 +556,51 @@ class ForgottenTargets:
     deleted: list[Path] = field(default_factory=list)
 
 
+def _config_files(config: Path | None, project: Path) -> list[Path]:
+    """Existing config files to consider, each path once."""
+    candidates = [config] if config else _config_candidates(project)
+    seen: set[str] = set()
+    files: list[Path] = []
+    for path in candidates:
+        key = os.path.realpath(path)
+        if key in seen or not path.is_file():
+            continue
+        seen.add(key)
+        files.append(path)
+    return files
+
+
+def config_snapshots_for(
+    locations: Iterable[SkillLocation],
+    *,
+    config: Path | None = None,
+    project: Path | None = None,
+) -> list[tuple[Path, str]]:
+    """Read the config files whose targets an uninstall is about to change.
+
+    The text is captured before ``forget_targets`` edits or deletes the file,
+    so a trash entry can put the profile back when its copy is restored.
+    """
+    project = project or Path.cwd()
+    gone = {os.path.realpath(loc.path) for loc in locations}
+    if not gone:
+        return []
+    snapshots: list[tuple[Path, str]] = []
+    for path in _config_files(config, project):
+        try:
+            loaded = load_config(path, project=project)
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if any(
+            os.path.realpath(target.path) in gone
+            for profile in loaded.profiles.values()
+            for target in profile.targets
+        ):
+            snapshots.append((path, text))
+    return snapshots
+
+
 def forget_targets(
     locations: Iterable[SkillLocation],
     *,
@@ -492,21 +628,15 @@ def forget_targets(
     if not gone:
         return result
 
-    seen: set[str] = set()
-    candidates = [config] if config else _config_candidates(project)
-    for path in candidates:
-        key = os.path.realpath(path)
-        if key in seen or not path.is_file():
-            continue
-        seen.add(key)
+    for path in _config_files(config, project):
         try:
-            config = load_config(path, project=project)
+            loaded = load_config(path, project=project)
         except (OSError, ValueError, yaml.YAMLError):
             continue  # a config we cannot read is not ours to rewrite
 
         changed = False
-        for name in list(config.profiles):
-            profile = config.profiles[name]
+        for name in list(loaded.profiles):
+            profile = loaded.profiles[name]
             kept = [
                 target
                 for target in profile.targets
@@ -517,14 +647,14 @@ def forget_targets(
             changed = True
             profile.targets = kept
             if not kept:
-                del config.profiles[name]
+                del loaded.profiles[name]
         if not changed:
             continue
 
-        if config.profiles:
-            if config.default_profile not in config.profiles:
-                config.default_profile = next(iter(config.profiles))
-            save_config(config, path)
+        if loaded.profiles:
+            if loaded.default_profile not in loaded.profiles:
+                loaded.default_profile = next(iter(loaded.profiles))
+            save_config(loaded, path)
             result.updated.append(path)
             continue
 

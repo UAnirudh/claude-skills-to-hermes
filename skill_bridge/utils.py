@@ -2,14 +2,52 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from skill_bridge.models import SkillBundle
+
+#: Prefix of a temporary folder a conversion or restore stages in.
+STAGING_PREFIX = ".skill-bridge-tmp-"
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Flush a directory entry after a rename, where the platform allows it."""
+    try:
+        handle = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(handle)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write UTF-8 text through a temporary file and rename it into place."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        _fsync_dir(path.parent)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def slugify_name(raw: str) -> str:

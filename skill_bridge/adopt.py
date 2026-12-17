@@ -32,6 +32,7 @@ from skill_bridge.formats.base import load_exporters
 from skill_bridge.models import AgentFormat, ConversionResult
 from skill_bridge.parser import find_skills, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker
+from skill_bridge.trash import trash_batch
 from skill_bridge.utils import slugify_name
 
 ACTION_IMPORT = "import"
@@ -241,6 +242,7 @@ def run_adopt(
     force: bool = False,
     validate: bool = True,
     dry_run: bool = False,
+    trash_action: str = "adopt",
 ) -> AdoptReport:
     """Convert every other harness's skills into ``target_format``."""
     report = plan_adopt(
@@ -256,13 +258,15 @@ def run_adopt(
     if dry_run:
         return report
 
-    for item in report.selected():
-        result = convert_skill(
-            item.source_dir,
-            target_format,
-            report.target_root,
-            validate=validate,
-        )
-        item.warnings.extend(result.warnings)
-        report.results.append(result)
+    with trash_batch():
+        for item in report.selected():
+            result = convert_skill(
+                item.source_dir,
+                target_format,
+                report.target_root,
+                validate=validate,
+                trash_action=trash_action,
+            )
+            item.warnings.extend(result.warnings)
+            report.results.append(result)
     return report

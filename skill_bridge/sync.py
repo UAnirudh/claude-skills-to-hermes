@@ -51,6 +51,7 @@ from skill_bridge.remote import (
     checkout_dir,
     normalize_refresh_policy,
 )
+from skill_bridge.trash import trash_batch
 from skill_bridge.utils import slugify_name
 
 load_exporters()
@@ -995,16 +996,18 @@ def reverse_convert(
         if refusals:
             raise ExistingCopiesError(refusals)
 
-    return [
-        convert_skill(
-            skill_dir,
-            target_format,
-            dst_root,
-            validate=validate,
-            protect_existing=protect_existing,
-        )
-        for skill_dir in skills
-    ]
+    with trash_batch():
+        return [
+            convert_skill(
+                skill_dir,
+                target_format,
+                dst_root,
+                validate=validate,
+                protect_existing=protect_existing,
+                trash_action="reverse",
+            )
+            for skill_dir in skills
+        ]
 
 
 def _write_targets(
@@ -1108,18 +1111,22 @@ def sync_skill_from(
             return _refused_copy(skill_dir, found, profile)
     origin = _git_origin(location, skill_dir)
     results: list[ConversionResult] = []
-    for target in _write_targets(profile, location, skill_dir, provenance=provenance):
-        results.append(
-            convert_skill(
-                skill_dir,
-                target.format,
-                target.path,
-                validate=profile.validate,
-                source_git=origin,
-                provenance=provenance,
-                local_changes=provenance is not None,
+    with trash_batch():
+        for target in _write_targets(
+            profile, location, skill_dir, provenance=provenance
+        ):
+            results.append(
+                convert_skill(
+                    skill_dir,
+                    target.format,
+                    target.path,
+                    validate=profile.validate,
+                    source_git=origin,
+                    provenance=provenance,
+                    local_changes=provenance is not None,
+                    trash_action="sync",
+                )
             )
-        )
     return results
 
 
@@ -1261,25 +1268,26 @@ def sync_profile(
             raise DuplicateDestinationsError(clashes)
 
         results: list[ConversionResult] = []
-        for entry in entries:
-            try:
-                if dry_run:
-                    produced = _planned_results(profile, entry)
-                else:
-                    produced = sync_skill_from(
-                        profile,
-                        entry.location,
-                        entry.skill_dir,
-                        provenance=entry.provenance,
-                    )
-            except (OSError, ValueError) as exc:
-                # One unreadable skill must not stop the rest of the profile.
-                produced = _unreadable_copy(entry.skill_dir, profile, exc)
-            note = notes.get(os.path.realpath(entry.skill_dir))
-            if note and produced:
-                # Once per skill, not once per target: it describes the choice.
-                produced[0].warnings.append(note)
-            results.extend(produced)
+        with trash_batch():
+            for entry in entries:
+                try:
+                    if dry_run:
+                        produced = _planned_results(profile, entry)
+                    else:
+                        produced = sync_skill_from(
+                            profile,
+                            entry.location,
+                            entry.skill_dir,
+                            provenance=entry.provenance,
+                        )
+                except (OSError, ValueError) as exc:
+                    # One unreadable skill must not stop the rest of the profile.
+                    produced = _unreadable_copy(entry.skill_dir, profile, exc)
+                note = notes.get(os.path.realpath(entry.skill_dir))
+                if note and produced:
+                    # Once per skill, not once per target: it describes the choice.
+                    produced[0].warnings.append(note)
+                results.extend(produced)
         return results
     finally:
         if stage is not None:

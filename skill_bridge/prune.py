@@ -25,7 +25,7 @@ from skill_bridge.models import AgentFormat
 from skill_bridge.parser import find_skills, is_skill_dir, load_skill
 from skill_bridge.provenance import is_bridge_generated, read_marker, resolve_source
 from skill_bridge.remote import GitSource, RemoteError, checkout_dir
-from skill_bridge.trash import TrashError, trash_copy
+from skill_bridge.trash import TrashError, trash_batch, trash_copy
 from skill_bridge.utils import slugify_name
 
 
@@ -225,27 +225,33 @@ def plan_removals(
     return plan
 
 
-def apply_removals(items: list[RemovalItem]) -> list[RemovalItem]:
+def apply_removals(
+    items: list[RemovalItem],
+    *,
+    config_snapshots: list[tuple[Path, str]] | None = None,
+) -> list[RemovalItem]:
     """Move the planned directories to the trash, re-checking ownership."""
     removed: list[RemovalItem] = []
-    for item in items:
-        root = Path(item.target_root).resolve()
-        target = Path(item.skill_dir).resolve()
-        # Only a direct child of the scanned folder, never the folder itself or
-        # something reached through a symlink.
-        if target.parent != root or Path(item.skill_dir).is_symlink():
-            continue
-        if not is_bridge_generated(item.skill_dir):
-            continue  # marker gone since planning: no longer provably ours
-        try:
-            entry = trash_copy(
-                item.skill_dir,
-                target_format=item.target_format,
-                reason=item.reason,
-                action=item.action,
-                source_path=item.source_path,
-            )
-        except (OSError, TrashError):
-            continue  # keep the copy when the trash cannot take it
-        removed.append(replace(item, trash_id=entry.id))
+    with trash_batch():
+        for item in items:
+            root = Path(item.target_root).resolve()
+            target = Path(item.skill_dir).resolve()
+            # Only a direct child of the scanned folder, never the folder itself or
+            # something reached through a symlink.
+            if target.parent != root or Path(item.skill_dir).is_symlink():
+                continue
+            if not is_bridge_generated(item.skill_dir):
+                continue  # marker gone since planning: no longer provably ours
+            try:
+                entry = trash_copy(
+                    item.skill_dir,
+                    target_format=item.target_format,
+                    reason=item.reason,
+                    action=item.action,
+                    source_path=item.source_path,
+                    config_snapshots=config_snapshots,
+                )
+            except (OSError, TrashError):
+                continue  # keep the copy when the trash cannot take it
+            removed.append(replace(item, trash_id=entry.id))
     return removed

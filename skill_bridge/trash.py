@@ -10,20 +10,29 @@ The trash lives beside the conversion cache by default, so the existing
 ``SKILL_BRIDGE_TRASH_DIR`` to keep it somewhere else. A restored entry is
 removed from the trash; an entry whose original path is occupied is kept until
 the caller passes ``--force``.
+
+An entry writes an intent record before it moves a copy and writes the final
+metadata after the move. If the process stops between those steps, ``restore``
+reads the intent record and still lists the copy.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from skill_bridge.cache import cache_root
+from skill_bridge.locking import exclusive_run
+from skill_bridge.utils import STAGING_PREFIX, atomic_write_text
 
 #: Overrides where trash entries live. Tests point it at a temporary directory.
 TRASH_ENV = "SKILL_BRIDGE_TRASH_DIR"
@@ -31,8 +40,30 @@ TRASH_ENV = "SKILL_BRIDGE_TRASH_DIR"
 #: Directory under the cache root that holds trash entries.
 TRASH_DIR = "trash"
 
+#: Overrides the automatic size cap. Accepts the same sizes as --max-size.
+TRASH_MAX_BYTES_ENV = "SKILL_BRIDGE_TRASH_MAX_BYTES"
+
+#: Overrides the automatic entry-count cap.
+TRASH_MAX_ENTRIES_ENV = "SKILL_BRIDGE_TRASH_MAX_ENTRIES"
+
+#: Overrides the automatic age cap. Accepts values such as ``30d`` or ``12h``.
+TRASH_MAX_AGE_ENV = "SKILL_BRIDGE_TRASH_MAX_AGE"
+
+#: Default cap for the whole trash. New entries prune the oldest ones to fit.
+MAX_BYTES = 100 * 1024 * 1024
+
+#: Default number of entries the trash keeps.
+MAX_ENTRIES = 200
+
+#: Default age after which an old entry is removed automatically.
+MAX_AGE = timedelta(days=30)
+
 META_FILENAME = "meta.json"
+INTENT_FILENAME = "intent.json"
 COPY_DIRNAME = "copy"
+
+#: The batch id of the operation currently saving trash entries, if any.
+_current_batch: str | None = None
 
 
 class TrashError(RuntimeError):
@@ -44,12 +75,39 @@ def trash_root() -> Path:
     override = os.environ.get(TRASH_ENV)
     if override:
         return Path(override).expanduser()
+    from skill_bridge.cache import cache_root
+
     return cache_root() / TRASH_DIR
+
+
+def trash_lock_path() -> Path:
+    """The lock that guards every change to the trash."""
+    root = trash_root()
+    return root.with_name(f"{root.name}.lock")
+
+
+@contextmanager
+def trash_batch() -> Iterator[str]:
+    """Group every trash entry saved inside the block under one batch id.
+
+    A nested block reuses the outer batch, so a sync that calls a conversion
+    helper still records one undoable operation.
+    """
+    global _current_batch
+    if _current_batch is not None:
+        yield _current_batch
+        return
+    token = _new_id()
+    _current_batch = token
+    try:
+        yield token
+    finally:
+        _current_batch = None
 
 
 @dataclass(frozen=True)
 class TrashEntry:
-    """One copy kept in the trash, with where it came from."""
+    """One copy or file kept in the trash, with where it came from."""
 
     id: str
     skill_name: str
@@ -61,6 +119,11 @@ class TrashEntry:
     entry_dir: Path
     copy_dir: Path
     source_path: Path | None = None
+    batch_id: str | None = None
+    #: Config files as they were before the operation, with their text.
+    config_snapshots: tuple[tuple[Path, str], ...] = ()
+    #: ``dir`` for a skill copy, ``file`` for a single file or symbolic link.
+    kind: str = "dir"
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -74,6 +137,15 @@ class TrashEntry:
         }
         if self.source_path is not None:
             data["source-path"] = str(self.source_path)
+        if self.batch_id is not None:
+            data["batch-id"] = self.batch_id
+        if self.config_snapshots:
+            data["config-snapshots"] = [
+                {"path": str(path), "text": text}
+                for path, text in self.config_snapshots
+            ]
+        if self.kind != "dir":
+            data["kind"] = self.kind
         return data
 
 
@@ -88,23 +160,179 @@ def _new_id() -> str:
     return f"{stamp}-{uuid.uuid4().hex[:6]}"
 
 
+_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)?\s*$", re.IGNORECASE)
+_SIZE_UNITS = {
+    "": 1,
+    "b": 1,
+    "k": 1024,
+    "kb": 1024,
+    "ki": 1024,
+    "kib": 1024,
+    "m": 1024**2,
+    "mb": 1024**2,
+    "mi": 1024**2,
+    "mib": 1024**2,
+    "g": 1024**3,
+    "gb": 1024**3,
+    "gi": 1024**3,
+    "gib": 1024**3,
+    "t": 1024**4,
+    "tb": 1024**4,
+    "ti": 1024**4,
+    "tib": 1024**4,
+}
+
+_AGE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw]?)\s*$", re.IGNORECASE)
+_AGE_UNITS = {
+    "": 1,
+    "s": 1,
+    "m": 60,
+    "h": 60 * 60,
+    "d": 24 * 60 * 60,
+    "w": 7 * 24 * 60 * 60,
+}
+
+
+def parse_size(text: str) -> int:
+    """Parse a human size such as ``100MB`` or ``1.5GiB`` into bytes."""
+    match = _SIZE_RE.match(str(text))
+    if match is None:
+        raise ValueError(
+            f"invalid size '{text}'; use a number with B, KB, MB, GB or TB"
+        )
+    value = float(match.group(1))
+    unit = (match.group(2) or "").lower()
+    if unit not in _SIZE_UNITS:
+        raise ValueError(
+            f"invalid size '{text}'; use a number with B, KB, MB, GB or TB"
+        )
+    return int(value * _SIZE_UNITS[unit])
+
+
+def parse_age(text: str) -> timedelta:
+    """Parse an age such as ``30d`` or ``12h`` into a timedelta."""
+    match = _AGE_RE.match(str(text))
+    if match is None:
+        raise ValueError(f"invalid age '{text}'; use a number with s, m, h, d or w")
+    value = float(match.group(1))
+    unit = (match.group(2) or "s").lower()
+    if unit not in _AGE_UNITS:
+        raise ValueError(f"invalid age '{text}'; use a number with s, m, h, d or w")
+    return timedelta(seconds=value * _AGE_UNITS[unit])
+
+
+def trash_max_bytes() -> int:
+    """The automatic trash cap, from the environment or the default."""
+    raw = os.environ.get(TRASH_MAX_BYTES_ENV)
+    if raw:
+        try:
+            return parse_size(raw)
+        except ValueError:
+            pass
+    return MAX_BYTES
+
+
+def trash_max_entries() -> int:
+    """The automatic entry-count cap, from the environment or the default."""
+    raw = os.environ.get(TRASH_MAX_ENTRIES_ENV)
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            pass
+        else:
+            if value >= 0:
+                return value
+    return MAX_ENTRIES
+
+
+def trash_max_age() -> timedelta:
+    """The automatic age cap, from the environment or the default."""
+    raw = os.environ.get(TRASH_MAX_AGE_ENV)
+    if raw:
+        try:
+            return parse_age(raw)
+        except ValueError:
+            pass
+    return MAX_AGE
+
+
+def _tree_size(path: Path) -> int:
+    """Bytes of every file under one trash entry."""
+    total = 0
+    try:
+        for item in path.rglob("*"):
+            if item.is_dir():
+                continue
+            try:
+                total += item.stat().st_size
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return total
+
+
+def trash_entry_size(entry: TrashEntry) -> int:
+    """Bytes one trash entry holds."""
+    return _tree_size(entry.entry_dir)
+
+
+def trash_size() -> int:
+    """Bytes the trash holds."""
+    return sum(trash_entry_size(entry) for entry in list_trash())
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove a tree, including read-only files git or Windows may leave."""
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            item = Path(root) / name
+            if item.is_symlink():
+                continue  # chmod would change the link's target, not the link
+            try:
+                os.chmod(item, 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON through a temporary file and rename it into place."""
+    atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+
+
 def _write_meta(entry_dir: Path, data: dict[str, Any]) -> None:
-    (entry_dir / META_FILENAME).write_text(
-        json.dumps(data, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_json_atomic(entry_dir / META_FILENAME, data)
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _copy_exists(copy_dir: Path, kind: str) -> bool:
+    """Whether a trashed copy, file, or link is present at ``copy_dir``."""
+    if kind == "file":
+        return copy_dir.is_file() or copy_dir.is_symlink()
+    if kind == "dir":
+        return copy_dir.is_dir()
+    return False
 
 
 def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
     """Read one entry directory, or None when it is incomplete or damaged."""
-    meta_path = entry_dir / META_FILENAME
     copy_dir = entry_dir / COPY_DIRNAME
-    if not meta_path.is_file() or not copy_dir.is_dir():
+    data = _read_json(entry_dir / META_FILENAME)
+    if data is None:
+        data = _read_json(entry_dir / INTENT_FILENAME)
+    if data is None:
         return None
-    try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
+    kind = str(data.get("kind") or "dir")
+    if not _copy_exists(copy_dir, kind):
         return None
     raw_original = data.get("original-path")
     if not raw_original:
@@ -114,6 +342,19 @@ def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
         return None
     raw_source = data.get("source-path")
     source = Path(str(raw_source)) if raw_source else None
+    snapshots: list[tuple[Path, str]] = []
+    raw_snapshots = data.get("config-snapshots")
+    if isinstance(raw_snapshots, list):
+        for item in raw_snapshots:
+            if not isinstance(item, dict):
+                continue
+            raw_path = item.get("path")
+            text = item.get("text")
+            if not raw_path or not isinstance(text, str):
+                continue
+            path = Path(str(raw_path))
+            if path.is_absolute():
+                snapshots.append((path, text))
     return TrashEntry(
         id=str(data.get("id") or entry_dir.name),
         skill_name=str(data.get("skill") or copy_dir.name),
@@ -125,6 +366,9 @@ def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
         entry_dir=entry_dir,
         copy_dir=copy_dir,
         source_path=source,
+        batch_id=str(data["batch-id"]) if data.get("batch-id") else None,
+        config_snapshots=tuple(snapshots),
+        kind=kind,
     )
 
 
@@ -146,56 +390,96 @@ def list_trash() -> list[TrashEntry]:
     return entries
 
 
+def _entry_time(entry: TrashEntry) -> datetime | None:
+    """When an entry was saved, or None when its timestamp cannot be read."""
+    try:
+        when = datetime.fromisoformat(entry.trashed_at)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when
+
+
 def _create_entry(
-    skill_dir: Path,
+    source_path_in: Path,
     *,
     target_format: object,
     reason: str,
     action: str,
     source_path: Path | None,
-    move: bool,
+    move: bool = False,
+    kind: str = "dir",
+    config_snapshots: list[tuple[Path, str]] | None = None,
+    auto_prune: bool = True,
 ) -> TrashEntry:
-    """Move or copy one skill directory into a new trash entry."""
-    source = Path(skill_dir)
-    if not source.is_dir():
-        raise TrashError(f"{source} is not a skill directory")
+    """Move or copy one skill directory, file, or link into a trash entry."""
+    source = Path(source_path_in)
+    if kind == "file":
+        if not (source.is_file() or source.is_symlink()):
+            raise TrashError(f"{source} is not a file")
+        original = source.parent.resolve() / source.name
+    elif kind == "dir":
+        if not source.is_dir():
+            raise TrashError(f"{source} is not a skill directory")
+        original = source.resolve()
+    else:
+        raise TrashError(f"unknown trash entry kind: {kind}")
     root = trash_root()
-    root.mkdir(parents=True, exist_ok=True)
-    entry_id = _new_id()
-    while (root / entry_id).exists():
+    with exclusive_run(trash_lock_path()):
+        root.mkdir(parents=True, exist_ok=True)
         entry_id = _new_id()
-    entry_dir = root / entry_id
-    entry_dir.mkdir()
-    copy_dir = entry_dir / COPY_DIRNAME
-    entry = TrashEntry(
-        id=entry_id,
-        skill_name=source.name,
-        target_format=_format_value(target_format),
-        original_path=source.resolve(),
-        reason=reason,
-        action=action,
-        trashed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        entry_dir=entry_dir,
-        copy_dir=copy_dir,
-        source_path=source_path,
-    )
-    try:
-        if move:
-            shutil.move(str(source), str(copy_dir))
-        else:
-            shutil.copytree(source, copy_dir, symlinks=True)
-        _write_meta(entry_dir, entry.to_dict())
-    except OSError:
-        # A move that succeeded before the metadata failed must not leave the
-        # copy stranded in a half-made entry.
-        if move and copy_dir.exists() and not source.exists():
-            try:
-                shutil.move(str(copy_dir), str(source))
-            except OSError:
-                pass
-        shutil.rmtree(entry_dir, ignore_errors=True)
-        raise
-    return entry
+        while (root / entry_id).exists():
+            entry_id = _new_id()
+        entry_dir = root / entry_id
+        entry_dir.mkdir()
+        copy_dir = entry_dir / COPY_DIRNAME
+        # Store absolute paths: a snapshot taken while the config was named by
+        # a relative path must still restore from any working directory.
+        snapshots = tuple(
+            (Path(os.path.abspath(path)), text)
+            for path, text in (config_snapshots or ())
+        )
+        entry = TrashEntry(
+            id=entry_id,
+            skill_name=source.name,
+            target_format=_format_value(target_format),
+            original_path=original,
+            reason=reason,
+            action=action,
+            trashed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            entry_dir=entry_dir,
+            copy_dir=copy_dir,
+            source_path=source_path,
+            batch_id=_current_batch,
+            config_snapshots=snapshots,
+            kind=kind,
+        )
+        copied = False
+        try:
+            # The intent record is durable before the copy moves. If the process
+            # stops before the final metadata is written, restore still finds it.
+            _write_json_atomic(entry_dir / INTENT_FILENAME, entry.to_dict())
+            if kind == "file":
+                if source.is_symlink():
+                    os.symlink(os.readlink(source), copy_dir)
+                else:
+                    shutil.copy2(source, copy_dir)
+            elif move:
+                shutil.move(str(source), str(copy_dir))
+            else:
+                shutil.copytree(source, copy_dir, symlinks=True)
+            copied = True
+            _write_meta(entry_dir, entry.to_dict())
+        except OSError:
+            if not copied:
+                _remove_tree(entry_dir)
+            raise
+        # Keep the trash bounded. The newest entry is kept even when it alone is
+        # larger than the cap, so a single large copy is never lost on arrival.
+        if auto_prune:
+            _auto_prune()
+        return entry
 
 
 def trash_copy(
@@ -205,6 +489,7 @@ def trash_copy(
     reason: str,
     action: str,
     source_path: Path | None = None,
+    config_snapshots: list[tuple[Path, str]] | None = None,
 ) -> TrashEntry:
     """Move a skill directory into the trash and return its entry."""
     return _create_entry(
@@ -214,6 +499,7 @@ def trash_copy(
         action=action,
         source_path=source_path,
         move=True,
+        config_snapshots=config_snapshots,
     )
 
 
@@ -224,6 +510,8 @@ def snapshot_copy(
     reason: str,
     action: str,
     source_path: Path | None = None,
+    config_snapshots: list[tuple[Path, str]] | None = None,
+    auto_prune: bool = True,
 ) -> TrashEntry:
     """Copy a skill directory into the trash, leaving the original in place."""
     return _create_entry(
@@ -233,6 +521,28 @@ def snapshot_copy(
         action=action,
         source_path=source_path,
         move=False,
+        config_snapshots=config_snapshots,
+        auto_prune=auto_prune,
+    )
+
+
+def snapshot_file(
+    path: Path,
+    *,
+    target_format: object = "config",
+    reason: str,
+    action: str = "restore",
+    auto_prune: bool = True,
+) -> TrashEntry:
+    """Copy one file or symbolic link into the trash, leaving it in place."""
+    return _create_entry(
+        path,
+        target_format=target_format,
+        reason=reason,
+        action=action,
+        source_path=None,
+        kind="file",
+        auto_prune=auto_prune,
     )
 
 
@@ -256,49 +566,437 @@ def find_entry(identifier: str) -> TrashEntry:
     return matches[0]
 
 
-def restore_entry(entry: TrashEntry, *, force: bool = False) -> Path:
-    """Put one trashed copy back at its original path."""
-    if not entry.copy_dir.is_dir():
+@dataclass(frozen=True)
+class _ConfigWrite:
+    """One config file a restore writes, with its previous text for rollback."""
+
+    path: Path
+    text: str
+    previous: str | None
+
+
+def _plan_config_writes(entry: TrashEntry, *, force: bool) -> list[_ConfigWrite]:
+    """Config snapshots an entry will write, read before anything changes.
+
+    A file that exists gains the profiles and targets the snapshot has and it
+    lacks; ``force`` replaces it with the snapshot instead. The current text
+    is read now, so a forced restore can save what it replaces and an
+    unreadable file stops the restore before any copy moves.
+    """
+    # Imported here to avoid the config/remote/cache/trash import cycle.
+    from skill_bridge.config import merge_config_snapshot_text
+
+    writes: list[_ConfigWrite] = []
+    for config_path, text in entry.config_snapshots:
+        previous: str | None = None
+        if config_path.exists():
+            try:
+                previous = config_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise TrashError(
+                    f"could not read {config_path} before restoring it: {exc}"
+                ) from exc
+            if not force:
+                try:
+                    merged = merge_config_snapshot_text(
+                        previous, text, base=config_path.parent
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise TrashError(
+                        f"could not merge the saved config into {config_path}: {exc}"
+                    ) from exc
+                if merged is None:
+                    continue
+                writes.append(
+                    _ConfigWrite(path=config_path, text=merged, previous=previous)
+                )
+                continue
+        writes.append(_ConfigWrite(path=config_path, text=text, previous=previous))
+    return writes
+
+
+def _apply_config_writes(writes: list[_ConfigWrite]) -> None:
+    """Write config snapshots; restore their old text when one write fails."""
+    written: list[_ConfigWrite] = []
+    for item in writes:
+        try:
+            item.path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(item.path, item.text)
+        except OSError as exc:
+            for done in reversed(written):
+                try:
+                    if done.previous is None:
+                        done.path.unlink(missing_ok=True)
+                    else:
+                        atomic_write_text(done.path, done.previous)
+                except OSError:
+                    pass
+            raise TrashError(f"could not restore {item.path}: {exc}") from exc
+        written.append(item)
+
+
+def _create_restore_staging(destination: Path) -> Path:
+    """A folder beside the skills root where a restore stages its copy.
+
+    Beside the root rather than inside it, so a run scanning skills never sees
+    a half-restored copy, and on the destination's filesystem so the swap into
+    place is a rename. The destination's own folder is the fallback when its
+    parent is on another filesystem or cannot be written.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    parent = destination.parent
+    for candidate in (parent.parent, parent):
+        try:
+            if os.stat(candidate).st_dev != os.stat(parent).st_dev:
+                continue
+            return Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=candidate))
+        except OSError:
+            continue
+    raise OSError(f"could not create a staging folder for {destination}")
+
+
+@dataclass(frozen=True)
+class RestoreOutcome:
+    """One entry put back, with the trash entries saving what it replaced."""
+
+    entry: TrashEntry
+    path: Path
+    replaced: tuple[TrashEntry, ...] = ()
+
+
+def _entry_has_copy(entry: TrashEntry) -> bool:
+    """Whether the entry still holds the copy (or file) it can restore."""
+    return _copy_exists(entry.copy_dir, entry.kind)
+
+
+def _copy_into_staging(copy_from: Path, staged: Path, *, kind: str) -> None:
+    """Put the trashed copy (or file or link) inside the staging folder."""
+    if kind == "file":
+        if copy_from.is_symlink():
+            os.symlink(os.readlink(copy_from), staged)
+        else:
+            shutil.copy2(copy_from, staged)
+        return
+    shutil.copytree(copy_from, staged, symlinks=True)
+
+
+class _RestoreSwap:
+    """The staged copy and the old destination of one restore, with rollback."""
+
+    def __init__(self, staging: Path, entry: TrashEntry, destination: Path) -> None:
+        self.staging = staging
+        self.entry = entry
+        self.destination = destination
+        self.staged = staging / "copy"
+        self.previous = staging / "previous"
+        self.moved_old = False
+        self.swapped = False
+
+    def swap_into_place(self, *, exists: bool) -> None:
+        """Stage the trashed copy, then move it onto the destination."""
+        _copy_into_staging(self.entry.copy_dir, self.staged, kind=self.entry.kind)
+        if exists:
+            os.replace(self.destination, self.previous)
+            self.moved_old = True
+        os.replace(self.staged, self.destination)
+        self.swapped = True
+
+    def rollback(self) -> bool:
+        """Undo a completed swap; False means the staging folder keeps a copy."""
+        try:
+            if self.swapped:
+                os.replace(self.destination, self.staged)
+                self.swapped = False
+            if self.moved_old:
+                os.replace(self.previous, self.destination)
+                self.moved_old = False
+        except OSError:
+            return False
+        return True
+
+
+def _replacement_entries(
+    entry: TrashEntry,
+    destination: Path,
+    *,
+    exists: bool,
+    force: bool,
+    old_configs: list[tuple[Path, str]],
+) -> list[TrashEntry]:
+    """Keep what a forced restore replaces in the trash before it changes."""
+    saved: list[TrashEntry] = []
+    reason = f"replaced by restoring {entry.id}"
+    destination_is_dir = destination.is_dir() and not destination.is_symlink()
+    try:
+        if exists and force:
+            if destination_is_dir:
+                saved.append(
+                    snapshot_copy(
+                        destination,
+                        target_format=entry.target_format,
+                        reason=reason,
+                        action="restore",
+                        config_snapshots=old_configs,
+                        auto_prune=False,
+                    )
+                )
+            else:
+                saved.append(
+                    snapshot_file(
+                        destination,
+                        target_format=entry.target_format,
+                        reason=reason,
+                        action="restore",
+                        auto_prune=False,
+                    )
+                )
+        if old_configs and not (exists and force and destination_is_dir):
+            for config_path, _text in old_configs:
+                saved.append(
+                    snapshot_file(
+                        config_path,
+                        target_format="config",
+                        reason=f"config {reason}",
+                        action="restore",
+                        auto_prune=False,
+                    )
+                )
+    except (OSError, TrashError):
+        for item in saved:
+            _remove_tree(item.entry_dir)
+        raise
+    return saved
+
+
+def _restore_entry_outcome(
+    entry: TrashEntry, *, force: bool, auto_prune: bool
+) -> RestoreOutcome:
+    if not _entry_has_copy(entry):
         raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
     destination = Path(entry.original_path)
-    try:
-        if destination.exists() or destination.is_symlink():
-            if not force:
+    with exclusive_run(trash_lock_path()), trash_batch():
+        exists = destination.exists() or destination.is_symlink()
+        if exists and not force:
+            raise TrashError(
+                f"{destination} already exists; use --force to replace it."
+            )
+        writes = _plan_config_writes(entry, force=force)
+        old_configs = [
+            (item.path, item.previous)
+            for item in writes
+            if force and item.previous is not None
+        ]
+        try:
+            replacements = _replacement_entries(
+                entry,
+                destination,
+                exists=exists,
+                force=force,
+                old_configs=old_configs,
+            )
+        except (OSError, TrashError) as exc:
+            raise TrashError(
+                f"could not save {destination} to the trash before replacing it: {exc}"
+            ) from exc
+        swap: _RestoreSwap | None = None
+        try:
+            staging = _create_restore_staging(destination)
+            swap = _RestoreSwap(staging, entry, destination)
+            swap.swap_into_place(exists=exists)
+            _apply_config_writes(writes)
+        except (OSError, shutil.Error, TrashError) as exc:
+            rollback_ok = swap.rollback() if swap is not None else True
+            if swap is not None and rollback_ok:
+                _remove_tree(swap.staging)
+            if rollback_ok:
+                for saved in replacements:
+                    _remove_tree(saved.entry_dir)
+            detail = (
+                f" (the copy moved aside is kept in {swap.staging})"
+                if swap is not None and not rollback_ok
+                else ""
+            )
+            raise TrashError(
+                f"could not restore {entry.skill_name} to {destination}: {exc}{detail}"
+            ) from exc
+        _remove_tree(swap.staging)
+        _remove_tree(entry.entry_dir)
+        if auto_prune:
+            _auto_prune()
+        return RestoreOutcome(
+            entry=entry, path=destination, replaced=tuple(replacements)
+        )
+
+
+def restore_entry(entry: TrashEntry, *, force: bool = False) -> Path:
+    """Put one trashed copy back at its original path.
+
+    ``force`` replaces a copy, file or link already at the destination. That
+    item is saved in the trash first, like every other overwrite, so a forced
+    restore can itself be undone; a config file the restore replaces is saved
+    too. The restored copy is staged beside the skills folder and swapped in
+    with renames, so a failed restore leaves the destination as it was.
+    """
+    return _restore_entry_outcome(entry, force=force, auto_prune=True).path
+
+
+def empty_trash(*, dry_run: bool = False) -> list[TrashEntry]:
+    """Remove every entry from the trash, including incomplete ones."""
+    with exclusive_run(trash_lock_path()):
+        entries = list_trash()
+        if dry_run:
+            return entries
+        root = trash_root()
+        try:
+            children = list(root.iterdir())
+        except OSError:
+            return []
+        for child in children:
+            try:
+                if child.is_dir() and not child.is_symlink():
+                    _remove_tree(child)
+                else:
+                    child.unlink()
+            except OSError:
+                pass
+        return entries
+
+
+def prune_trash(
+    *,
+    max_bytes: int | None = None,
+    max_entries: int | None = None,
+    older_than: timedelta | None = None,
+    dry_run: bool = False,
+    keep_newest: bool = False,
+) -> list[TrashEntry]:
+    """Remove old, extra or oversized entries until the trash fits."""
+    limit = trash_max_bytes() if max_bytes is None else max_bytes
+    if limit < 0:
+        raise ValueError("trash size limit cannot be negative")
+    if max_entries is not None and max_entries < 0:
+        raise ValueError("trash entry limit cannot be negative")
+    with exclusive_run(trash_lock_path()):
+        entries = list_trash()
+        sizes = {entry.id: trash_entry_size(entry) for entry in entries}
+        newest_id = entries[0].id if entries else None
+        removed_ids: set[str] = set()
+
+        if older_than is not None:
+            cutoff = datetime.now(timezone.utc) - older_than
+            for entry in entries:
+                if keep_newest and entry.id == newest_id:
+                    continue
+                when = _entry_time(entry)
+                if when is not None and when < cutoff:
+                    removed_ids.add(entry.id)
+
+        remaining = [entry for entry in entries if entry.id not in removed_ids]
+        if max_entries is not None:
+            keep_count = max_entries
+            if keep_newest and keep_count == 0:
+                keep_count = 1
+            for entry in remaining[keep_count:]:
+                removed_ids.add(entry.id)
+
+        remaining = [entry for entry in entries if entry.id not in removed_ids]
+        total = sum(sizes[entry.id] for entry in remaining)
+        for entry in sorted(remaining, key=lambda row: (row.trashed_at, row.id)):
+            if total <= limit:
+                break
+            if keep_newest and entry.id == newest_id:
+                break
+            removed_ids.add(entry.id)
+            total -= sizes[entry.id]
+
+        removed = [
+            entry
+            for entry in sorted(entries, key=lambda row: (row.trashed_at, row.id))
+            if entry.id in removed_ids
+        ]
+        if not dry_run:
+            for entry in removed:
+                _remove_tree(entry.entry_dir)
+        return removed
+
+
+def _auto_prune() -> None:
+    """Enforce the automatic trash limits after a new entry arrived."""
+    prune_trash(
+        max_bytes=trash_max_bytes(),
+        max_entries=trash_max_entries(),
+        older_than=trash_max_age(),
+        keep_newest=True,
+    )
+
+
+def restore_entries_outcomes(
+    entries: list[TrashEntry], *, force: bool = False
+) -> list[RestoreOutcome]:
+    """Restore several entries, checking every destination before moving one."""
+    if not entries:
+        return []
+    with exclusive_run(trash_lock_path()):
+        seen: set[str] = set()
+        for entry in entries:
+            if not _entry_has_copy(entry):
+                raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+            destination = Path(entry.original_path)
+            key = os.path.normcase(os.path.abspath(destination))
+            if key in seen:
+                raise TrashError(
+                    f"More than one trash entry restores to {destination}; "
+                    "restore them one at a time."
+                )
+            seen.add(key)
+        for entry in entries:
+            destination = Path(entry.original_path)
+            if (destination.exists() or destination.is_symlink()) and not force:
                 raise TrashError(
                     f"{destination} already exists; use --force to replace it."
                 )
-            if destination.is_dir() and not destination.is_symlink():
-                shutil.rmtree(destination)
-            else:
-                destination.unlink()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(entry.copy_dir), str(destination))
-        shutil.rmtree(entry.entry_dir, ignore_errors=True)
-    except OSError as exc:
-        raise TrashError(
-            f"could not restore {entry.skill_name} to {destination}: {exc}"
-        ) from exc
-    return destination
+            # Fail before moving any copy when a later config merge cannot run.
+            _plan_config_writes(entry, force=force)
+        outcomes: list[RestoreOutcome] = []
+        with trash_batch():
+            for entry in entries:
+                outcomes.append(
+                    _restore_entry_outcome(entry, force=force, auto_prune=False)
+                )
+            # Only once every restore is done: pruning while another selected
+            # entry is still waiting could delete the copy it is about to put back.
+            _auto_prune()
+        return outcomes
 
 
 def restore_entries(entries: list[TrashEntry], *, force: bool = False) -> list[Path]:
     """Restore several entries, checking every destination before moving one."""
-    seen: set[str] = set()
-    for entry in entries:
-        if not entry.copy_dir.is_dir():
-            raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
-        destination = Path(entry.original_path)
-        key = os.path.normcase(os.path.abspath(destination))
-        if key in seen:
-            raise TrashError(
-                f"More than one trash entry restores to {destination}; "
-                "restore them one at a time."
-            )
-        seen.add(key)
-    for entry in entries:
-        destination = Path(entry.original_path)
-        if (destination.exists() or destination.is_symlink()) and not force:
-            raise TrashError(
-                f"{destination} already exists; use --force to replace it."
-            )
-    return [restore_entry(entry, force=force) for entry in entries]
+    return [outcome.path for outcome in restore_entries_outcomes(entries, force=force)]
+
+
+def undo_last_outcomes(
+    *, force: bool = False, dry_run: bool = False
+) -> list[RestoreOutcome]:
+    """Restore the newest entry or batch, with the entries that saved what it replaced."""
+    with exclusive_run(trash_lock_path()):
+        entries = list_trash()
+        if not entries:
+            raise TrashError("Trash is empty.")
+        newest = entries[0]
+        if newest.batch_id:
+            selected = [entry for entry in entries if entry.batch_id == newest.batch_id]
+        else:
+            selected = [newest]
+        if dry_run:
+            return [
+                RestoreOutcome(entry=entry, path=Path(entry.original_path))
+                for entry in selected
+            ]
+        return restore_entries_outcomes(selected, force=force)
+
+
+def undo_last(*, force: bool = False, dry_run: bool = False) -> list[TrashEntry]:
+    """Restore the newest entry, or every entry from the newest batch."""
+    return [
+        outcome.entry for outcome in undo_last_outcomes(force=force, dry_run=dry_run)
+    ]

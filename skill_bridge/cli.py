@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 
 import click
@@ -42,6 +43,7 @@ from skill_bridge.config import (
     SkillLocation,
     SyncProfile,
     auto_import_config,
+    config_snapshots_for,
     forget_targets,
     init_config_interactive,
     load_config,
@@ -119,11 +121,24 @@ from skill_bridge.sync import (
     sync_profile,
 )
 from skill_bridge.trash import (
+    RestoreOutcome,
+    TrashEntry,
     TrashError,
+    empty_trash,
     find_entry,
     list_trash,
-    restore_entries,
+    parse_age,
+    parse_size,
+    prune_trash,
+    restore_entries_outcomes,
+    trash_batch,
+    trash_entry_size,
+    trash_max_age,
+    trash_max_bytes,
+    trash_max_entries,
     trash_root,
+    trash_size,
+    undo_last_outcomes,
 )
 from skill_bridge.validator import validate_skill
 from skill_bridge.watch import git_sources, watch_from_config, watch_roots
@@ -260,11 +275,15 @@ def _print_removals(
 ) -> None:
     """Report a prune/uninstall: what went (or would go), and what stayed."""
     verb = dry_run_action if dry_run else action
+    removed_by_path = {os.path.realpath(item.skill_dir): item for item in removed}
     for item in plan.items:
         console.print(
             f"[red]{verb:<13}[/] {escape(item.skill_name)} "
             f"({item.target_format.value}) [dim]{escape(item.reason)}[/dim]"
         )
+        removed_item = removed_by_path.get(os.path.realpath(item.skill_dir))
+        if not dry_run and removed_item is not None and removed_item.trash_id:
+            console.print(f"    [dim]trash {escape(removed_item.trash_id)}[/dim]")
     if plan.kept_native and action == "remove":
         console.print(
             f"[dim]Left {len(plan.kept_native)} hand-written skill(s) alone.[/dim]"
@@ -899,29 +918,31 @@ def install_cmd(
         return
 
     failed = False
-    for target, target_root, write_scope in roots:
-        if len(roots) > 1:
-            console.print(f"\n[bold]Harness:[/bold] {target.value}")
-            console.print(f"[bold]Skills go to:[/bold] {escape(str(target_root))}")
-        try:
-            report = run_adopt(
-                target,
-                from_formats=sources or None,
-                scope=write_scope,
-                target_path=to_path,
-                force=force,
-                validate=not no_validate,
-                dry_run=dry_run,
-            )
-        except DuplicateDestinationsError as exc:
-            _print_refusals(exc)
-            raise SystemExit(1) from exc
-        _print_adopt(report, dry_run=dry_run)
-        if report.clashes:
-            _print_refusals(DuplicateDestinationsError(report.clashes))
-            raise SystemExit(1)
-        if report.count(ACTION_ERROR):
-            failed = True
+    with trash_batch():
+        for target, target_root, write_scope in roots:
+            if len(roots) > 1:
+                console.print(f"\n[bold]Harness:[/bold] {target.value}")
+                console.print(f"[bold]Skills go to:[/bold] {escape(str(target_root))}")
+            try:
+                report = run_adopt(
+                    target,
+                    from_formats=sources or None,
+                    scope=write_scope,
+                    target_path=to_path,
+                    force=force,
+                    validate=not no_validate,
+                    dry_run=dry_run,
+                    trash_action="install",
+                )
+            except DuplicateDestinationsError as exc:
+                _print_refusals(exc)
+                raise SystemExit(1) from exc
+            _print_adopt(report, dry_run=dry_run)
+            if report.clashes:
+                _print_refusals(DuplicateDestinationsError(report.clashes))
+                raise SystemExit(1)
+            if report.count(ACTION_ERROR):
+                failed = True
     if failed:
         raise SystemExit(1)
     if not dry_run:
@@ -1341,7 +1362,14 @@ def uninstall_cmd(
         stale_only=stale_only,
         action="uninstall",
     )
-    removed = [] if dry_run else apply_removals(plan.items)
+    snapshots: list[tuple[Path, str]] = []
+    if not dry_run and not stale_only and plan.items:
+        planned_roots = {os.path.realpath(item.target_root) for item in plan.items}
+        snapshots = config_snapshots_for(
+            [loc for loc in locations if os.path.realpath(loc.path) in planned_roots],
+            config=config_path,
+        )
+    removed = [] if dry_run else apply_removals(plan.items, config_snapshots=snapshots)
     console.print()
     _print_removals(
         plan,
@@ -1371,10 +1399,188 @@ def uninstall_cmd(
             )
 
 
-def _print_trash(root: Path) -> None:
+@main.command("remove")
+@click.argument("profile_name")
+@click.option(
+    "-c",
+    "--config",
+    "config_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Config to update (default: the one sync would read)",
+)
+@click.option(
+    "--trash-copies",
+    is_flag=True,
+    help="Move generated copies in this profile's targets to the trash",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be removed, change nothing",
+)
+def remove_cmd(
+    profile_name: str,
+    config_path: Path | None,
+    trash_copies: bool,
+    dry_run: bool,
+) -> None:
+    """Remove a profile from the config, optionally trashing its copies."""
+    try:
+        cfg = load_config(config_path)
+        profile = cfg.get_profile(profile_name)
+    except KeyError as exc:
+        message = str(exc.args[0]) if exc.args else str(exc)
+        console.print(f"[red]{escape(message)}[/red]")
+        raise SystemExit(1) from exc
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise SystemExit(1) from exc
+
+    cfg_path = cfg.config_path or config_path or Path.cwd() / DEFAULT_CONFIG_NAME
+    other_targets = {
+        os.path.realpath(target.path)
+        for name, other in cfg.profiles.items()
+        if name != profile.name
+        for target in other.targets
+    }
+    locations = [
+        target
+        for target in profile.targets
+        if os.path.realpath(target.path) not in other_targets
+    ]
+    plan = None
+    removed = []
+    if trash_copies and locations:
+        plan = plan_removals(locations, stale_only=False, action="remove")
+        if not dry_run:
+            snapshots = (
+                [(cfg_path, cfg_path.read_text(encoding="utf-8"))]
+                if cfg_path.is_file()
+                else []
+            )
+            removed = apply_removals(plan.items, config_snapshots=snapshots)
+
+    if dry_run:
+        console.print(
+            f"[cyan]Would remove[/cyan] profile '{escape(profile.name)}' "
+            f"from {escape(str(cfg_path))}"
+        )
+        if plan is not None:
+            _print_removals(
+                plan,
+                [],
+                dry_run=True,
+                action="remove",
+                dry_run_action="would remove",
+            )
+        return
+
+    del cfg.profiles[profile.name]
+    if cfg.profiles:
+        if cfg.default_profile not in cfg.profiles:
+            cfg.default_profile = next(iter(cfg.profiles))
+        save_config(cfg, cfg_path)
+        console.print(
+            f"{OK} Removed profile '{escape(profile.name)}' "
+            f"from {escape(str(cfg_path))}"
+        )
+    else:
+        cfg_path.unlink()
+        console.print(
+            f"{OK} Removed profile '{escape(profile.name)}' and deleted "
+            f"{escape(str(cfg_path))}"
+        )
+        if cfg_path.parent.name == ".skill-bridge" and not any(
+            cfg_path.parent.iterdir()
+        ):
+            cfg_path.parent.rmdir()
+    if plan is not None:
+        _print_removals(
+            plan,
+            removed,
+            dry_run=False,
+            action="remove",
+            dry_run_action="would remove",
+        )
+
+
+def _trash_error(exc: TrashError, *, as_json: bool) -> SystemExit:
+    if as_json:
+        click.echo(str(exc), err=True)
+    else:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+    return SystemExit(1)
+
+
+def _echo_trash_document(
+    entries: list[TrashEntry],
+    *,
+    dry_run: bool,
+    action: str,
+    restored: list[Path | None] | None = None,
+    replaced: list[tuple[TrashEntry, ...]] | None = None,
+) -> None:
+    """Print one machine-readable trash report."""
+    rows: list[dict[str, object]] = []
+    for index, entry in enumerate(entries):
+        row = entry.to_dict()
+        if restored is not None:
+            row["restored-path"] = (
+                str(restored[index]) if restored[index] is not None else None
+            )
+        if replaced is not None:
+            row["replaced"] = [item.id for item in replaced[index]]
+        rows.append(row)
+    click.echo(
+        json.dumps(
+            {
+                "report-version": 1,
+                "dry-run": dry_run,
+                "action": action,
+                "entries": rows,
+                "summary": {"entries": len(rows)},
+            },
+            indent=2,
+        )
+    )
+
+
+def _print_restore_dry_run(entries: list[TrashEntry]) -> None:
+    for entry in entries:
+        console.print(
+            f"[cyan]would restore[/cyan] {escape(entry.skill_name)} "
+            f"({escape(entry.target_format)}) "
+            f"[dim]{escape(str(entry.original_path))}[/dim]"
+        )
+    console.print(
+        f"\n[bold]Would restore {len(entries)} copy(ies)[/bold]. "
+        "Dry run: nothing restored."
+    )
+
+
+def _print_restore_outcomes(outcomes: list[RestoreOutcome]) -> None:
+    for outcome in outcomes:
+        entry = outcome.entry
+        console.print(
+            f"{OK} restored {escape(entry.skill_name)} "
+            f"({escape(entry.target_format)}): {escape(str(outcome.path))}"
+        )
+        for saved in outcome.replaced:
+            console.print(
+                f"    [dim]saved what it replaced in the trash: "
+                f"{escape(saved.id)}[/dim]"
+            )
+    console.print(f"\n[bold]Restored {len(outcomes)} copy(ies)[/bold]")
+
+
+def _print_trash(root: Path, *, as_json: bool = False) -> None:
     """List every copy kept in the trash, with the id to restore it."""
-    console.print(f"[bold]Trash:[/bold] {escape(str(root))}")
     entries = list_trash()
+    if as_json:
+        _echo_trash_document(entries, dry_run=False, action="list")
+        return
+    console.print(f"[bold]Trash:[/bold] {escape(str(root))}")
     if not entries:
         console.print("[dim]Trash is empty.[/dim]")
         return
@@ -1392,6 +1598,103 @@ def _print_trash(root: Path) -> None:
     )
 
 
+def _run_empty_trash(dry_run: bool, *, as_json: bool = False) -> None:
+    """Remove every trash entry and report what went."""
+    before = trash_size()
+    removed = empty_trash(dry_run=dry_run)
+    if as_json:
+        _echo_trash_document(removed, dry_run=dry_run, action="empty")
+        return
+    if not removed:
+        console.print("[dim]Trash is empty.[/dim]")
+        return
+    verb = "would remove" if dry_run else "removed"
+    for entry in removed:
+        console.print(
+            f"[red]{verb:<12}[/] {escape(entry.skill_name)} "
+            f"({escape(entry.target_format)}) [dim]{escape(entry.reason)}[/dim]"
+        )
+    if dry_run:
+        console.print(
+            f"\n[bold]Would empty {len(removed)} copy(ies), freeing "
+            f"{_format_bytes(before)}[/bold]. Re-run without --dry-run to empty it."
+        )
+    else:
+        freed = before - trash_size()
+        console.print(
+            f"\n[bold]Emptied {len(removed)} copy(ies), freeing "
+            f"{_format_bytes(freed)}[/bold]"
+        )
+
+
+def _parse_prune_limits(
+    max_size: str | None,
+    older_than: str | None,
+    max_entries: int | None,
+) -> tuple[int, timedelta | None, int | None]:
+    """Turn prune options into limits; no options means the automatic caps."""
+    if max_size is None and older_than is None and max_entries is None:
+        return trash_max_bytes(), trash_max_age(), trash_max_entries()
+    limit = 2**63
+    if max_size is not None:
+        try:
+            limit = parse_size(max_size)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="'--max-size'") from exc
+    age = None
+    if older_than is not None:
+        try:
+            age = parse_age(older_than)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="'--older-than'") from exc
+    if max_entries is not None and max_entries < 0:
+        raise click.BadParameter("must be zero or more", param_hint="'--max-entries'")
+    return limit, age, max_entries
+
+
+def _run_prune_trash(
+    max_size: str | None,
+    older_than: str | None,
+    max_entries: int | None,
+    dry_run: bool,
+    *,
+    as_json: bool = False,
+) -> None:
+    """Remove old, extra or oversized trash entries."""
+    limit, age, entry_limit = _parse_prune_limits(max_size, older_than, max_entries)
+    before = trash_size()
+    removed = prune_trash(
+        max_bytes=limit,
+        max_entries=entry_limit,
+        older_than=age,
+        dry_run=dry_run,
+    )
+    if as_json:
+        _echo_trash_document(removed, dry_run=dry_run, action="prune")
+        return
+    if not removed:
+        console.print("[dim]Nothing to prune.[/dim]")
+        return
+    verb = "would remove" if dry_run else "removed"
+    for entry in removed:
+        console.print(
+            f"[red]{verb:<12}[/] {escape(entry.skill_name)} "
+            f"({escape(entry.target_format)}) [dim]{escape(entry.reason)}[/dim]"
+        )
+    if dry_run:
+        freed = sum(trash_entry_size(entry) for entry in removed)
+        console.print(
+            f"\n[bold]Would remove {len(removed)} copy(ies), freeing "
+            f"{_format_bytes(freed)}[/bold]. Re-run without --dry-run to prune."
+        )
+    else:
+        freed = before - trash_size()
+        console.print(
+            f"\n[bold]Removed {len(removed)} copy(ies), freeing "
+            f"{_format_bytes(freed)}[/bold]"
+        )
+
+
 @main.command("restore")
 @click.argument("entries", nargs=-1)
 @click.option(
@@ -1399,6 +1702,34 @@ def _print_trash(root: Path) -> None:
     "restore_all",
     is_flag=True,
     help="Restore every copy in the trash",
+)
+@click.option(
+    "--empty",
+    "empty_all",
+    is_flag=True,
+    help="Remove every copy from the trash",
+)
+@click.option(
+    "--max-size",
+    "max_size",
+    default=None,
+    metavar="SIZE",
+    help="Remove oldest copies until the trash fits SIZE (e.g. 100MB)",
+)
+@click.option(
+    "--older-than",
+    "older_than",
+    default=None,
+    metavar="AGE",
+    help="Remove copies older than AGE (e.g. 30d)",
+)
+@click.option(
+    "--max-entries",
+    "max_entries",
+    type=int,
+    default=None,
+    metavar="N",
+    help="Keep at most N newest copies",
 )
 @click.option(
     "--force",
@@ -1410,29 +1741,66 @@ def _print_trash(root: Path) -> None:
     is_flag=True,
     help="Show what would be restored, change nothing",
 )
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 def restore_cmd(
     entries: tuple[str, ...],
     restore_all: bool,
+    empty_all: bool,
+    max_size: str | None,
+    older_than: str | None,
+    max_entries: int | None,
     force: bool,
     dry_run: bool,
+    as_json: bool,
 ) -> None:
-    """List trashed copies, or put them back where they came from.
+    """List trashed copies, put them back, or clean the trash.
 
     With no entry, lists the trash. Name one or more entry ids (or a unique
     prefix) to restore them, or pass --all to restore every entry. A copy
-    already at the original path is kept unless --force is passed.
+    already at the original path is kept unless --force is passed; --force
+    saves the copy and any config file it replaces in the trash first. --empty
+    removes every entry, and --max-size, --older-than and --max-entries remove
+    old, extra or oversized entries.
     """
-    if restore_all and entries:
-        raise click.UsageError("Use --all or entry ids, not both")
+    cleanup = bool(max_size) or bool(older_than) or max_entries is not None
+    if entries:
+        for enabled, option in (
+            (restore_all, "--all"),
+            (empty_all, "--empty"),
+            (bool(max_size), "--max-size"),
+            (bool(older_than), "--older-than"),
+            (max_entries is not None, "--max-entries"),
+        ):
+            if enabled:
+                raise click.UsageError(f"Use {option} or entry ids, not both")
+    if (restore_all or empty_all) and (cleanup or (restore_all and empty_all)):
+        raise click.UsageError(
+            "Use one of --all, --empty or --max-size (also --older-than, --max-entries)"
+        )
+    if empty_all:
+        _run_empty_trash(dry_run, as_json=as_json)
+        return
+    if max_size or older_than or max_entries is not None:
+        _run_prune_trash(max_size, older_than, max_entries, dry_run, as_json=as_json)
+        return
     root = trash_root()
     if not entries and not restore_all:
-        _print_trash(root)
+        _print_trash(root, as_json=as_json)
         return
     try:
         if restore_all:
             selected = list_trash()
             if not selected:
-                console.print("Trash is empty.")
+                if as_json:
+                    _echo_trash_document(
+                        [],
+                        dry_run=dry_run,
+                        action="restore",
+                        restored=[],
+                        replaced=[],
+                    )
+                else:
+                    console.print("Trash is empty.")
                 return
         else:
             selected = []
@@ -1443,27 +1811,129 @@ def restore_cmd(
                     seen.add(entry.id)
                     selected.append(entry)
         if dry_run:
-            for entry in selected:
-                console.print(
-                    f"[cyan]would restore[/cyan] {escape(entry.skill_name)} "
-                    f"({escape(entry.target_format)}) "
-                    f"[dim]{escape(str(entry.original_path))}[/dim]"
+            if as_json:
+                _echo_trash_document(
+                    selected,
+                    dry_run=True,
+                    action="restore",
+                    restored=[None] * len(selected),
+                    replaced=[() for _ in selected],
                 )
-            console.print(
-                f"\n[bold]Would restore {len(selected)} copy(ies)[/bold]. "
-                "Dry run: nothing restored."
-            )
+                return
+            _print_restore_dry_run(selected)
             return
-        restored = restore_entries(selected, force=force)
+        outcomes = restore_entries_outcomes(selected, force=force)
     except TrashError as exc:
-        console.print(f"[red]{escape(str(exc))}[/red]")
-        raise SystemExit(1) from exc
-    for entry, path in zip(selected, restored):
-        console.print(
-            f"{OK} restored {escape(entry.skill_name)} "
-            f"({escape(entry.target_format)}): {escape(str(path))}"
+        raise _trash_error(exc, as_json=as_json) from exc
+    if as_json:
+        _echo_trash_document(
+            selected,
+            dry_run=False,
+            action="restore",
+            restored=[outcome.path for outcome in outcomes],
+            replaced=[outcome.replaced for outcome in outcomes],
         )
-    console.print(f"\n[bold]Restored {len(restored)} copy(ies)[/bold]")
+        return
+    _print_restore_outcomes(outcomes)
+
+
+@main.command("undo")
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Replace a copy already at the original path",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be restored, change nothing",
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def undo_cmd(force: bool, dry_run: bool, as_json: bool) -> None:
+    """Restore the copies saved by the most recent operation."""
+    try:
+        outcomes = undo_last_outcomes(force=force, dry_run=dry_run)
+    except TrashError as exc:
+        raise _trash_error(exc, as_json=as_json) from exc
+    selected = [outcome.entry for outcome in outcomes]
+    if as_json:
+        restored = [None if dry_run else outcome.path for outcome in outcomes]
+        _echo_trash_document(
+            selected,
+            dry_run=dry_run,
+            action="undo",
+            restored=restored,
+            replaced=[outcome.replaced for outcome in outcomes],
+        )
+        return
+    if dry_run:
+        _print_restore_dry_run(selected)
+        return
+    _print_restore_outcomes(outcomes)
+
+
+@main.group("trash")
+def trash_group() -> None:
+    """Inspect and clean the recoverable trash."""
+
+
+@trash_group.command("list")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_list_cmd(as_json: bool) -> None:
+    """List trashed copies."""
+    _print_trash(trash_root(), as_json=as_json)
+
+
+@trash_group.command("empty")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be removed, change nothing",
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_empty_cmd(dry_run: bool, as_json: bool) -> None:
+    """Remove every copy from the trash."""
+    _run_empty_trash(dry_run, as_json=as_json)
+
+
+@trash_group.command("prune")
+@click.option(
+    "--max-size",
+    "max_size",
+    default=None,
+    metavar="SIZE",
+    help="Remove oldest copies until the trash fits SIZE (default: the automatic cap)",
+)
+@click.option(
+    "--older-than",
+    "older_than",
+    default=None,
+    metavar="AGE",
+    help="Remove copies older than AGE (e.g. 30d)",
+)
+@click.option(
+    "--max-entries",
+    "max_entries",
+    type=int,
+    default=None,
+    metavar="N",
+    help="Keep at most N newest copies",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be removed, change nothing",
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_prune_cmd(
+    max_size: str | None,
+    older_than: str | None,
+    max_entries: int | None,
+    dry_run: bool,
+    as_json: bool,
+) -> None:
+    """Remove old, extra or oversized copies from the trash."""
+    _run_prune_trash(max_size, older_than, max_entries, dry_run, as_json=as_json)
 
 
 def _source_label(prof: SyncProfile) -> str:
@@ -2632,42 +3102,46 @@ def convert_cmd(
     files = 0
     failed = 0
 
-    for fmt, fmt_out in placements:
-        for skill_dir in skill_dirs:
-            try:
-                if dry_run:
-                    plan = plan_skill(skill_dir, fmt, fmt_out, validate=not no_validate)
-                    total += 1
-                    files += _print_plan(plan, force=force)
+    with trash_batch():
+        for fmt, fmt_out in placements:
+            for skill_dir in skill_dirs:
+                try:
+                    if dry_run:
+                        plan = plan_skill(
+                            skill_dir, fmt, fmt_out, validate=not no_validate
+                        )
+                        total += 1
+                        files += _print_plan(plan, force=force)
+                        continue
+                    result = convert_skill(
+                        skill_dir,
+                        fmt,
+                        fmt_out,
+                        validate=not no_validate,
+                        protect_existing=not force,
+                    )
+                except ExistingCopyError as exc:
+                    console.print(f"[red]{escape(str(exc))}[/red]")
+                    raise SystemExit(1) from exc
+                except (OSError, ValueError) as exc:
+                    # One unreadable skill is reported and the rest still convert.
+                    console.print(
+                        f"[red]Skipped {escape(skill_dir.name)}: "
+                        f"{escape(str(exc))}[/red]"
+                    )
+                    failed += 1
                     continue
-                result = convert_skill(
-                    skill_dir,
-                    fmt,
-                    fmt_out,
-                    validate=not no_validate,
-                    protect_existing=not force,
-                )
-            except ExistingCopyError as exc:
-                console.print(f"[red]{escape(str(exc))}[/red]")
-                raise SystemExit(1) from exc
-            except (OSError, ValueError) as exc:
-                # One unreadable skill is reported and the rest still convert.
+                total += 1
                 console.print(
-                    f"[red]Skipped {escape(skill_dir.name)}: {escape(str(exc))}[/red]"
+                    f"{OK} {escape(result.skill_name)} {ARROW} {fmt.value} "
+                    f"({escape(str(result.output_dir))})"
                 )
-                failed += 1
-                continue
-            total += 1
-            console.print(
-                f"{OK} {escape(result.skill_name)} {ARROW} {fmt.value} "
-                f"({escape(str(result.output_dir))})"
-            )
-            if result.replaced is not None:
-                console.print(
-                    f"    [yellow]replaced {escape(result.replaced)}[/yellow]"
-                )
-            for w in result.warnings:
-                _print_warning(w)
+                if result.replaced is not None:
+                    console.print(
+                        f"    [yellow]replaced {escape(result.replaced)}[/yellow]"
+                    )
+                for w in result.warnings:
+                    _print_warning(w)
 
     if failed:
         raise SystemExit(1)
@@ -3019,17 +3493,19 @@ def _sync_result_dict(result, *, dry_run: bool) -> dict[str, object]:
         "output": None if result.skipped else str(result.output_dir),
         "action": action,
         "replaced": result.replaced,
+        "trash": result.trash_id,
         "warnings": list(result.warnings),
     }
 
 
-def _removal_dict(item) -> dict[str, str]:
+def _removal_dict(item) -> dict[str, object]:
     """One pruned (or would-be pruned) copy as `sync --json` reports it."""
     return {
         "skill": item.skill_name,
         "target": item.target_format.value,
         "path": str(item.skill_dir),
         "reason": item.reason,
+        "trash": item.trash_id,
     }
 
 
