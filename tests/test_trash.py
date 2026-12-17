@@ -526,7 +526,13 @@ def test_restore_force_replaces_a_symlink_without_changing_its_target(tmp_path):
     assert replaced[0].kind == "file"
     assert replaced[0].copy_dir.is_symlink()
     assert replaced[0].original_path == source.parent.resolve() / source.name
-    assert os.readlink(replaced[0].copy_dir) == str(target)
+    # Windows returns the NT substitute path (\\?\C:\... or \\?\UNC\...).
+    link_target = os.readlink(replaced[0].copy_dir)
+    if link_target.startswith("\\\\?\\"):
+        link_target = link_target[4:]
+        if link_target.startswith("UNC\\"):
+            link_target = "\\\\" + link_target[4:]
+    assert os.path.realpath(link_target) == os.path.realpath(target)
 
 
 def test_forced_restore_saves_a_config_it_replaces_without_a_copy(tmp_path):
