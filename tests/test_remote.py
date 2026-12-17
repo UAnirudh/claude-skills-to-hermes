@@ -20,6 +20,7 @@ import time
 import warnings
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -2216,7 +2217,6 @@ def test_watch_profile_fetches_on_the_timer_and_syncs_a_new_commit(
         watch, "_try_watchdog", lambda: (_FakeEventHandler, lambda: observer)
     )
     clock = [0.0]
-    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
     ticks: list[int] = []
 
     def sleep(_seconds):
@@ -2226,7 +2226,13 @@ def test_watch_profile_fetches_on_the_timer_and_syncs_a_new_commit(
         else:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(watch.time, "sleep", sleep)
+    # Replace only the watch module's clock. subprocess waits for git with the
+    # real time module, so a child cannot consume a fake watch tick.
+    monkeypatch.setattr(
+        watch,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),
+    )
     reasons: list[str] = []
 
     watch.watch_profile(
@@ -2252,7 +2258,6 @@ def test_watch_profile_keeps_running_when_a_timer_fetch_fails(tmp_path, monkeypa
         watch, "_try_watchdog", lambda: (_FakeEventHandler, lambda: observer)
     )
     clock = [0.0]
-    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
     ticks: list[int] = []
 
     def sleep(_seconds):
@@ -2262,7 +2267,13 @@ def test_watch_profile_keeps_running_when_a_timer_fetch_fails(tmp_path, monkeypa
         else:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(watch.time, "sleep", sleep)
+    # Replace only the watch module's clock. subprocess waits for git with the
+    # real time module, so a child cannot consume a fake watch tick.
+    monkeypatch.setattr(
+        watch,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),
+    )
     errors: list[Exception] = []
 
     watch.watch_profile(profile, on_fetch_error=errors.append, fetch_interval=30.0)
