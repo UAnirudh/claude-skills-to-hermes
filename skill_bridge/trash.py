@@ -161,6 +161,8 @@ class TrashEntry:
     lock_paths: tuple[Path, ...] = ()
     #: ``dir`` for a skill copy, ``file`` for a single file or symbolic link.
     kind: str = "dir"
+    #: True when the user pinned the entry so pruning keeps it.
+    pinned: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -185,6 +187,8 @@ class TrashEntry:
             data["lock-paths"] = [str(path) for path in self.lock_paths]
         if self.kind != "dir":
             data["kind"] = self.kind
+        if self.pinned:
+            data["pinned"] = True
         return data
 
 
@@ -418,6 +422,7 @@ def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
         config_snapshots=tuple(snapshots),
         lock_paths=tuple(lock_paths),
         kind=kind,
+        pinned=bool(data.get("pinned")),
     )
 
 
@@ -619,6 +624,26 @@ def find_entry(identifier: str) -> TrashEntry:
     return matches[0]
 
 
+def set_entry_pinned(identifier: str, pinned: bool) -> TrashEntry:
+    """Pin or unpin one entry so pruning keeps it or may remove it."""
+    with exclusive_run(trash_lock_path()):
+        entry = find_entry(identifier)
+        data = _read_json(entry.entry_dir / META_FILENAME)
+        if data is None:
+            data = _read_json(entry.entry_dir / INTENT_FILENAME)
+        if data is None:
+            raise TrashError(f"Trash entry {entry.id} has no readable metadata.")
+        if pinned:
+            data["pinned"] = True
+        else:
+            data.pop("pinned", None)
+        _write_meta(entry.entry_dir, data)
+        updated = _entry_from_dir(entry.entry_dir)
+        if updated is None:
+            raise TrashError(f"Trash entry {entry.id} is incomplete.")
+        return updated
+
+
 @dataclass(frozen=True)
 class _ConfigWrite:
     """One config file a restore writes, with its previous text for rollback."""
@@ -715,6 +740,17 @@ class RestoreOutcome:
     entry: TrashEntry
     path: Path
     replaced: tuple[TrashEntry, ...] = ()
+
+
+@dataclass(frozen=True)
+class RestorePreview:
+    """What restoring one entry would do, worked out without changing anything."""
+
+    entry: TrashEntry
+    path: Path
+    replace: bool = False
+    configs: tuple[Path, ...] = ()
+    saved: tuple[Path, ...] = ()
 
 
 def _entry_has_copy(entry: TrashEntry) -> bool:
@@ -959,6 +995,16 @@ def _holds_config_snapshot(entry: TrashEntry) -> bool:
     return entry.kind == "file" and entry.target_format == "config"
 
 
+def is_protected_entry(entry: TrashEntry) -> bool:
+    """True when pruning keeps the entry because it was pinned or holds a
+    hand-written skill or a config snapshot."""
+    return (
+        entry.pinned
+        or _holds_hand_written_skill(entry)
+        or _holds_config_snapshot(entry)
+    )
+
+
 def prune_trash(
     *,
     max_bytes: int | None = None,
@@ -966,12 +1012,14 @@ def prune_trash(
     older_than: timedelta | None = None,
     dry_run: bool = False,
     keep_newest: bool = False,
+    allow_protected: bool = True,
 ) -> list[TrashEntry]:
     """Remove old, extra or oversized entries until the trash fits.
 
     With ``keep_newest`` (automatic pruning), the newest entry and entries that
-    hold a hand-written skill or a config snapshot are kept, even when over a
-    limit. An explicit prune can remove them.
+    were pinned or hold a hand-written skill or a config snapshot are kept, even
+    when over a limit. An explicit prune can remove them, but with
+    ``allow_protected`` off it raises ``TrashError`` instead of removing one.
     """
     limit = trash_max_bytes() if max_bytes is None else max_bytes
     if limit < 0:
@@ -983,11 +1031,7 @@ def prune_trash(
         sizes = {entry.id: trash_entry_size(entry) for entry in entries}
         newest_id = entries[0].id if entries else None
         protected_ids = (
-            {
-                entry.id
-                for entry in entries
-                if _holds_hand_written_skill(entry) or _holds_config_snapshot(entry)
-            }
+            {entry.id for entry in entries if is_protected_entry(entry)}
             if keep_newest
             else set()
         )
@@ -1029,6 +1073,15 @@ def prune_trash(
             for entry in sorted(entries, key=lambda row: (row.trashed_at, row.id))
             if entry.id in removed_ids
         ]
+        blocked = [entry for entry in removed if is_protected_entry(entry)]
+        if blocked and not allow_protected:
+            names = ", ".join(
+                f"{entry.skill_name} ({entry.target_format})" for entry in blocked
+            )
+            raise TrashError(
+                f"Refusing to remove protected trash entries: {names}. "
+                "Pass --force to remove them."
+            )
         if not dry_run:
             for entry in removed:
                 _remove_tree(entry.entry_dir)
@@ -1105,6 +1158,72 @@ def restore_entries(
     ]
 
 
+def _preview_entry(entry: TrashEntry, *, force: bool) -> RestorePreview:
+    """Describe one restore without changing disk or trash."""
+    if not _entry_has_copy(entry):
+        raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+    destination = Path(entry.original_path)
+    exists = destination.exists() or destination.is_symlink()
+    if exists and not force:
+        raise TrashError(f"{destination} already exists; use --force to replace it.")
+    writes = _plan_config_writes(entry, force=force)
+    replace = exists and force
+    saved: list[Path] = [destination] if replace else []
+    if force:
+        saved.extend(item.path for item in writes if item.previous is not None)
+    return RestorePreview(
+        entry=entry,
+        path=destination,
+        replace=replace,
+        configs=tuple(item.path for item in writes),
+        saved=tuple(saved),
+    )
+
+
+def preview_restore_entries(
+    entries: list[TrashEntry],
+    *,
+    force: bool = False,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
+) -> list[RestorePreview]:
+    """Check and describe what restoring entries would do, changing nothing."""
+    if not entries:
+        return []
+    with (
+        _restore_locks(entries, wait=lock_wait),
+        exclusive_run(trash_lock_path()),
+    ):
+        seen: set[str] = set()
+        for entry in entries:
+            if not _entry_has_copy(entry):
+                raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+            destination = Path(entry.original_path)
+            key = os.path.normcase(os.path.abspath(destination))
+            if key in seen:
+                raise TrashError(
+                    f"More than one trash entry restores to {destination}; "
+                    "restore them one at a time."
+                )
+            seen.add(key)
+        return [_preview_entry(entry, force=force) for entry in entries]
+
+
+def preview_undo_last(
+    *, force: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
+) -> list[RestorePreview]:
+    """Describe what restoring the newest entry or batch would do."""
+    with exclusive_run(trash_lock_path()):
+        entries = list_trash()
+        if not entries:
+            raise TrashError("Trash is empty.")
+        newest = entries[0]
+        if newest.batch_id:
+            selected = [entry for entry in entries if entry.batch_id == newest.batch_id]
+        else:
+            selected = [newest]
+    return preview_restore_entries(selected, force=force, lock_wait=lock_wait)
+
+
 def undo_last_outcomes(
     *, force: bool = False, dry_run: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
 ) -> list[RestoreOutcome]:
@@ -1120,8 +1239,10 @@ def undo_last_outcomes(
             selected = [newest]
     if dry_run:
         return [
-            RestoreOutcome(entry=entry, path=Path(entry.original_path))
-            for entry in selected
+            RestoreOutcome(entry=preview.entry, path=preview.path)
+            for preview in preview_restore_entries(
+                selected, force=force, lock_wait=lock_wait
+            )
         ]
     return restore_entries_outcomes(selected, force=force, lock_wait=lock_wait)
 

@@ -124,15 +124,20 @@ from skill_bridge.sync import (
 )
 from skill_bridge.trash import (
     RestoreOutcome,
+    RestorePreview,
     TrashEntry,
     TrashError,
     empty_trash,
     find_entry,
+    is_protected_entry,
     list_trash,
     parse_age,
     parse_size,
+    preview_restore_entries,
+    preview_undo_last,
     prune_trash,
     restore_entries_outcomes,
+    set_entry_pinned,
     trash_batch,
     trash_entry_size,
     trash_max_age,
@@ -1268,6 +1273,23 @@ def add_cmd(
     )
 
 
+def _uninstall_profile_locks(
+    locations: list[SkillLocation], config_path: Path | None
+) -> list[Path]:
+    """Profile locks for the configs that own ``locations``, or the resolved one."""
+    configs = config_files_for_targets(locations, config=config_path)
+    if configs:
+        return [lock_path(path) for path in configs]
+    # Fall back to the config sync would read, or the working directory when no
+    # config can be read, so entries still record a shared profile lock.
+    resolved_config = config_path
+    try:
+        resolved_config = load_config(config_path).config_path or config_path
+    except (OSError, ValueError, yaml.YAMLError):
+        pass
+    return [lock_path(resolved_config if resolved_config else None)]
+
+
 @main.command("uninstall")
 @click.option("-H", "--harness", default=None, help="Harness to clean (e.g. hermes)")
 @click.option(
@@ -1380,12 +1402,7 @@ def uninstall_cmd(
         )
         return
 
-    # The profile lock belongs to the config file that names this target, not
-    # always the first default config found; --config names that file.
-    configs = config_files_for_targets(existing, config=config_path)
-    if config_path is not None and config_path not in configs:
-        configs.append(config_path)
-    profile_locks = [lock_path(path) for path in configs]
+    profile_locks = _uninstall_profile_locks(existing, config_path)
     removed = []
     forgotten = None
     with (
@@ -1589,11 +1606,19 @@ def _echo_trash_document(
     action: str,
     restored: list[Path | None] | None = None,
     replaced: list[tuple[TrashEntry, ...]] | None = None,
+    previews: list[RestorePreview] | None = None,
 ) -> None:
     """Print one machine-readable trash report."""
     rows: list[dict[str, object]] = []
     for index, entry in enumerate(entries):
         row = entry.to_dict()
+        if is_protected_entry(entry):
+            row["protected"] = True
+        if previews is not None:
+            preview = previews[index]
+            row["would-replace"] = preview.replace
+            row["would-write-configs"] = [str(path) for path in preview.configs]
+            row["would-save"] = [str(path) for path in preview.saved]
         if restored is not None:
             row["restored-path"] = (
                 str(restored[index]) if restored[index] is not None else None
@@ -1615,15 +1640,30 @@ def _echo_trash_document(
     )
 
 
-def _print_restore_dry_run(entries: list[TrashEntry]) -> None:
-    for entry in entries:
+def _print_restore_dry_run(previews: list[RestorePreview]) -> None:
+    for preview in previews:
+        entry = preview.entry
         console.print(
             f"[cyan]would restore[/cyan] {escape(entry.skill_name)} "
             f"({escape(entry.target_format)}) "
             f"[dim]{escape(str(entry.original_path))}[/dim]"
         )
+        if preview.replace:
+            console.print(
+                f"    [yellow]would replace[/yellow] {escape(str(preview.path))} "
+                "[dim](the old copy is saved in the trash first)[/dim]"
+            )
+        for config_path in preview.configs:
+            note = (
+                " (the old text is saved in the trash first)"
+                if config_path in preview.saved
+                else ""
+            )
+            console.print(
+                f"    [dim]would write config {escape(str(config_path))}{note}[/dim]"
+            )
     console.print(
-        f"\n[bold]Would restore {len(entries)} copy(ies)[/bold]. "
+        f"\n[bold]Would restore {len(previews)} copy(ies)[/bold]. "
         "Dry run: nothing restored."
     )
 
@@ -1643,6 +1683,15 @@ def _print_restore_outcomes(outcomes: list[RestoreOutcome]) -> None:
     console.print(f"\n[bold]Restored {len(outcomes)} copy(ies)[/bold]")
 
 
+def _trash_marker(entry: TrashEntry) -> str:
+    """The short mark `trash list` and `trash prune --dry-run` print."""
+    if entry.pinned:
+        return " [yellow]pinned[/yellow]"
+    if is_protected_entry(entry):
+        return " [yellow]protected[/yellow]"
+    return ""
+
+
 def _print_trash(root: Path, *, as_json: bool = False) -> None:
     """List every copy kept in the trash, with the id to restore it."""
     entries = list_trash()
@@ -1654,11 +1703,14 @@ def _print_trash(root: Path, *, as_json: bool = False) -> None:
         console.print("[dim]Trash is empty.[/dim]")
         return
     for entry in entries:
+        marker = (
+            "  " + _trash_marker(entry).strip() if is_protected_entry(entry) else ""
+        )
         console.print(
             f"  [cyan]{escape(entry.id)}[/cyan]  "
             f"{escape(entry.skill_name)} ({escape(entry.target_format)})  "
             f"[dim]{escape(entry.action)}  {escape(entry.reason)}  "
-            f"{escape(entry.trashed_at)}[/dim]"
+            f"{escape(entry.trashed_at)}[/dim]{marker}"
         )
         console.print(f"    {escape(str(entry.original_path))}")
     console.print(
@@ -1728,16 +1780,21 @@ def _run_prune_trash(
     dry_run: bool,
     *,
     as_json: bool = False,
+    force: bool = False,
 ) -> None:
     """Remove old, extra or oversized trash entries."""
     limit, age, entry_limit = _parse_prune_limits(max_size, older_than, max_entries)
     before = trash_size()
-    removed = prune_trash(
-        max_bytes=limit,
-        max_entries=entry_limit,
-        older_than=age,
-        dry_run=dry_run,
-    )
+    try:
+        removed = prune_trash(
+            max_bytes=limit,
+            max_entries=entry_limit,
+            older_than=age,
+            dry_run=dry_run,
+            allow_protected=force or dry_run,
+        )
+    except TrashError as exc:
+        raise _trash_error(exc, as_json=as_json) from exc
     if as_json:
         _echo_trash_document(removed, dry_run=dry_run, action="prune")
         return
@@ -1746,11 +1803,18 @@ def _run_prune_trash(
         return
     verb = "would remove" if dry_run else "removed"
     for entry in removed:
+        marker = _trash_marker(entry) if dry_run and is_protected_entry(entry) else ""
         console.print(
             f"[red]{verb:<12}[/] {escape(entry.skill_name)} "
-            f"({escape(entry.target_format)}) [dim]{escape(entry.reason)}[/dim]"
+            f"({escape(entry.target_format)}) [dim]{escape(entry.reason)}[/dim]{marker}"
         )
     if dry_run:
+        protected = [entry for entry in removed if is_protected_entry(entry)]
+        if protected:
+            console.print(
+                f"\n[yellow]Warning:[/yellow] {len(protected)} protected "
+                "copy(ies) would be removed. Re-run with --force to remove them."
+            )
         freed = sum(trash_entry_size(entry) for entry in removed)
         console.print(
             f"\n[bold]Would remove {len(removed)} copy(ies), freeing "
@@ -1803,12 +1867,12 @@ def _run_prune_trash(
 @click.option(
     "--force",
     is_flag=True,
-    help="Replace a copy already at the original path",
+    help="Replace a copy already at the original path, or prune protected copies",
 )
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="Show what would be restored, change nothing",
+    help="Show what would be restored and replaced, change nothing",
 )
 @click.option(
     "--lock-timeout",
@@ -1837,7 +1901,10 @@ def restore_cmd(
     already at the original path is kept unless --force is passed; --force
     saves the copy and any config file it replaces in the trash first. --empty
     removes every entry, and --max-size, --older-than and --max-entries remove
-    old, extra or oversized entries.
+    old, extra or oversized entries. A cleanup prune refuses to remove protected
+    hand-written skills and config snapshots unless --force is passed. --dry-run
+    shows what would be restored, replaced, written to config and saved in the
+    trash first, without changing anything.
     """
     cleanup = bool(max_size) or bool(older_than) or max_entries is not None
     if entries:
@@ -1858,7 +1925,9 @@ def restore_cmd(
         _run_empty_trash(dry_run, as_json=as_json)
         return
     if max_size or older_than or max_entries is not None:
-        _run_prune_trash(max_size, older_than, max_entries, dry_run, as_json=as_json)
+        _run_prune_trash(
+            max_size, older_than, max_entries, dry_run, as_json=as_json, force=force
+        )
         return
     root = trash_root()
     if not entries and not restore_all:
@@ -1888,6 +1957,9 @@ def restore_cmd(
                     seen.add(entry.id)
                     selected.append(entry)
         if dry_run:
+            previews = preview_restore_entries(
+                selected, force=force, lock_wait=lock_timeout
+            )
             if as_json:
                 _echo_trash_document(
                     selected,
@@ -1895,9 +1967,10 @@ def restore_cmd(
                     action="restore",
                     restored=[None] * len(selected),
                     replaced=[() for _ in selected],
+                    previews=previews,
                 )
                 return
-            _print_restore_dry_run(selected)
+            _print_restore_dry_run(previews)
             return
         outcomes = restore_entries_outcomes(
             selected, force=force, lock_wait=lock_timeout
@@ -1925,7 +1998,7 @@ def restore_cmd(
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="Show what would be restored, change nothing",
+    help="Show what would be restored and replaced, change nothing",
 )
 @click.option(
     "--lock-timeout",
@@ -1937,25 +2010,36 @@ def restore_cmd(
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 def undo_cmd(force: bool, dry_run: bool, lock_timeout: float, as_json: bool) -> None:
     """Restore the copies saved by the most recent operation."""
+    if dry_run:
+        try:
+            previews = preview_undo_last(force=force, lock_wait=lock_timeout)
+        except TrashError as exc:
+            raise _trash_error(exc, as_json=as_json) from exc
+        if as_json:
+            _echo_trash_document(
+                [preview.entry for preview in previews],
+                dry_run=True,
+                action="undo",
+                restored=[None] * len(previews),
+                replaced=[() for _ in previews],
+                previews=previews,
+            )
+            return
+        _print_restore_dry_run(previews)
+        return
     try:
-        outcomes = undo_last_outcomes(
-            force=force, dry_run=dry_run, lock_wait=lock_timeout
-        )
+        outcomes = undo_last_outcomes(force=force, lock_wait=lock_timeout)
     except TrashError as exc:
         raise _trash_error(exc, as_json=as_json) from exc
     selected = [outcome.entry for outcome in outcomes]
     if as_json:
-        restored = [None if dry_run else outcome.path for outcome in outcomes]
         _echo_trash_document(
             selected,
-            dry_run=dry_run,
+            dry_run=False,
             action="undo",
-            restored=restored,
+            restored=[outcome.path for outcome in outcomes],
             replaced=[outcome.replaced for outcome in outcomes],
         )
-        return
-    if dry_run:
-        _print_restore_dry_run(selected)
         return
     _print_restore_outcomes(outcomes)
 
@@ -1982,6 +2066,34 @@ def trash_list_cmd(as_json: bool) -> None:
 def trash_empty_cmd(dry_run: bool, as_json: bool) -> None:
     """Remove every copy from the trash."""
     _run_empty_trash(dry_run, as_json=as_json)
+
+
+@trash_group.command("pin")
+@click.argument("entry")
+def trash_pin_cmd(entry: str) -> None:
+    """Keep a trashed copy safe from pruning."""
+    try:
+        updated = set_entry_pinned(entry, True)
+    except TrashError as exc:
+        raise _trash_error(exc, as_json=False) from exc
+    console.print(
+        f"{OK} pinned {escape(updated.id)}: {escape(updated.skill_name)} "
+        f"({escape(updated.target_format)})"
+    )
+
+
+@trash_group.command("unpin")
+@click.argument("entry")
+def trash_unpin_cmd(entry: str) -> None:
+    """Let pruning remove a pinned trashed copy again."""
+    try:
+        updated = set_entry_pinned(entry, False)
+    except TrashError as exc:
+        raise _trash_error(exc, as_json=False) from exc
+    console.print(
+        f"{OK} unpinned {escape(updated.id)}: {escape(updated.skill_name)} "
+        f"({escape(updated.target_format)})"
+    )
 
 
 @trash_group.command("prune")
@@ -2012,16 +2124,24 @@ def trash_empty_cmd(dry_run: bool, as_json: bool) -> None:
     is_flag=True,
     help="Show what would be removed, change nothing",
 )
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Also remove protected hand-written or config copies",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 def trash_prune_cmd(
     max_size: str | None,
     older_than: str | None,
     max_entries: int | None,
     dry_run: bool,
+    force: bool,
     as_json: bool,
 ) -> None:
     """Remove old, extra or oversized copies from the trash."""
-    _run_prune_trash(max_size, older_than, max_entries, dry_run, as_json=as_json)
+    _run_prune_trash(
+        max_size, older_than, max_entries, dry_run, as_json=as_json, force=force
+    )
 
 
 def _source_label(prof: SyncProfile) -> str:

@@ -703,7 +703,8 @@ A restore puts the copy back at its original path and removes that entry from
 the trash. If a copy is already there, restore keeps both and exits 1 unless
 `--force` is passed; `--force` saves the copy it replaces in the trash first
 and then replaces it. `--all` restores every entry, and `--dry-run` shows what
-would be restored without changing anything. A restore or undo takes the same
+would be restored, what would be replaced, which config files would change and
+what would be saved in the trash first, without changing anything. A restore or undo takes the same
 profile lock as `sync`, watch, `remove --trash-copies` and `uninstall`, so it
 waits for them to finish before it writes. Those commands take the lock while
 they change copies or config, so a restore or undo cannot run in the middle.
@@ -729,7 +730,8 @@ replaces the config file with the saved one instead.
 
 Each run saves its entries under one batch id. `skill-bridge undo` restores the
 copies saved by the most recent operation in one step. Use `--dry-run` to see
-what it would restore, `--force` to replace copies already there, and `--json`
+what it would restore, replace and save first, `--force` to replace copies
+already there, and `--json`
 for a machine-readable report:
 
 ```bash
@@ -748,8 +750,10 @@ copies and config, so a `restore` or `undo` cannot run in the middle;
 The trash keeps at most 100 MiB, 200 entries, and entries up to 30 days old by
 default. Each new entry removes old or extra entries to fit. Automatic pruning
 keeps the newest entry even if it alone exceeds a limit, and keeps entries that
-hold a hand-written skill or a config snapshot. An explicit prune or `--empty`
-can remove those. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
+hold a hand-written skill or a config snapshot. Use `trash pin <id>` to keep
+one entry safe too, and `trash unpin <id>` to clear the pin; a pinned entry
+shows `pinned` in `trash list`. An explicit prune refuses to remove protected
+entries unless you pass `--force`; `--empty` removes them without a flag. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
 `SKILL_BRIDGE_TRASH_MAX_ENTRIES`, and `SKILL_BRIDGE_TRASH_MAX_AGE` to change the
 limits. To clean the trash now:
 
@@ -818,6 +822,7 @@ skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harnes
 skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--force] [--dry-run] [--lock-timeout S] [--json]   # list, restore or clean the trash
 skill-bridge undo [--force] [--dry-run] [--lock-timeout S] [--json]   # restore the last operation's saved copies
 skill-bridge trash list|empty|prune [--max-size SIZE] [--older-than AGE] [--max-entries N] [--dry-run] [--json]   # inspect or clean the trash
+skill-bridge trash pin|unpin <id>   # keep one trashed copy safe from pruning, or clear the pin
 skill-bridge remove <profile> [-c PATH] [--trash-copies] [--dry-run] [--lock-timeout S]   # remove a profile and optionally trash its copies
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]

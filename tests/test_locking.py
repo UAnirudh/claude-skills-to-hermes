@@ -48,6 +48,33 @@ HOLDER = textwrap.dedent(
 )
 
 
+def write_profile_config(
+    path: Path,
+    source: Path,
+    target: Path,
+    *,
+    profile: str = "test",
+    target_format: str = "hermes",
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "default_profile": profile,
+                "profiles": {
+                    profile: {
+                        "source": {"format": "generic", "path": str(source)},
+                        "targets": [{"format": target_format, "path": str(target)}],
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 def write_project(tmp_path: Path, *names: str) -> Path:
     source = tmp_path / "src"
     for name in names or ("demo",):
@@ -55,18 +82,9 @@ def write_project(tmp_path: Path, *names: str) -> Path:
         (source / name / "SKILL.md").write_text(
             SKILL.format(name=name), encoding="utf-8"
         )
-    config = {
-        "default_profile": "test",
-        "profiles": {
-            "test": {
-                "source": {"format": "generic", "path": str(source)},
-                "targets": [{"format": "hermes", "path": str(tmp_path / "tgt")}],
-            }
-        },
-    }
-    path = tmp_path / "skill-bridge.yaml"
-    path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    return path
+    return write_profile_config(
+        tmp_path / "skill-bridge.yaml", source, tmp_path / "tgt"
+    )
 
 
 def shell_output(result) -> str:
@@ -259,17 +277,16 @@ def test_restore_and_undo_take_the_profile_lock(tmp_path, action):
 
 
 @pytest.mark.parametrize("action", ["remove", "uninstall"])
-def test_remove_and_uninstall_take_the_profile_lock(tmp_path, action):
+def test_remove_and_uninstall_take_the_profile_lock(tmp_path, action, monkeypatch):
     """Restore and undo wait for remove --trash-copies and uninstall."""
     config = write_project(tmp_path)
     run_sync(config_path=config)
     target = tmp_path / "tgt"
     if action == "remove":
+        monkeypatch.chdir(tmp_path)
         args = [
             "remove",
             "test",
-            "--config",
-            str(config),
             "--trash-copies",
             "--lock-timeout",
             "0",
@@ -312,6 +329,122 @@ def test_remove_and_uninstall_take_the_profile_lock(tmp_path, action):
     assert len(entries) == 1
     assert lock_path(config) in entries[0].lock_paths
 
+    # Restore and undo of the saved copy wait for the same profile lock.
+    holder = hold_lock(lock_path(config))
+    try:
+        blocked_restore = CliRunner().invoke(
+            main, ["restore", entries[0].id, "--lock-timeout", "0"]
+        )
+        blocked_undo = CliRunner().invoke(main, ["undo", "--lock-timeout", "0"])
+    finally:
+        stop(holder)
+
+    for blocked in (blocked_restore, blocked_undo):
+        assert blocked.exit_code == 1
+        text = shell_output(blocked)
+        assert "another skill-bridge run" in text
+        assert "Traceback" not in text
+    assert not (target / "demo").exists()
+    assert not config.exists()
+    assert [entry.id for entry in list_trash()] == [entries[0].id]
+
+    undone = CliRunner().invoke(main, ["undo", "--lock-timeout", "0"])
+    assert undone.exit_code == 0, undone.output
+    assert (target / "demo" / "SKILL.md").is_file()
+    assert config.is_file()
+    assert list_trash() == []
+
+
+def test_uninstall_locks_the_resolved_config_without_a_matching_config(
+    tmp_path, monkeypatch
+):
+    """Without a matching config, uninstall still takes the resolved config lock."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    source = tmp_path / "src"
+    skill_dir = source / "demo"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(SKILL.format(name="demo"), encoding="utf-8")
+    target = tmp_path / "tgt"
+    config = project / "skill-bridge.yaml"
+    write_profile_config(config, source, target)
+    run_sync(config_path=config)
+    # The config load_config resolves no longer names the uninstalled target.
+    write_profile_config(config, source, tmp_path / "elsewhere")
+    args = [
+        "uninstall",
+        "--harness",
+        "hermes",
+        "--to-path",
+        str(target),
+        "--lock-timeout",
+        "0",
+    ]
+
+    holder = hold_lock(lock_path(config))
+    try:
+        blocked = CliRunner().invoke(main, args)
+    finally:
+        stop(holder)
+
+    assert blocked.exit_code == 1
+    assert "another skill-bridge run" in shell_output(blocked)
+    assert (target / "demo" / "SKILL.md").is_file()
+    assert list_trash() == []
+
+    allowed = CliRunner().invoke(main, args)
+    assert allowed.exit_code == 0, allowed.output
+    assert not (target / "demo").exists()
+    assert config.is_file()
+    entries = list_trash()
+    assert len(entries) == 1
+    assert entries[0].action == "uninstall"
+    assert lock_path(config) in entries[0].lock_paths
+
+
+def test_uninstall_without_config_locks_the_working_directory(tmp_path, monkeypatch):
+    """With no config to resolve, uninstall still takes a shared profile lock."""
+    config = write_project(tmp_path)
+    run_sync(config_path=config)
+    target = tmp_path / "tgt"
+    project = tmp_path / "project"
+    project.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(project)
+    args = [
+        "uninstall",
+        "--harness",
+        "hermes",
+        "--to-path",
+        str(target),
+        "--lock-timeout",
+        "0",
+    ]
+    fallback_lock = lock_path(None)
+
+    holder = hold_lock(fallback_lock)
+    try:
+        blocked = CliRunner().invoke(main, args)
+    finally:
+        stop(holder)
+
+    assert blocked.exit_code == 1
+    assert "another skill-bridge run" in shell_output(blocked)
+    assert (target / "demo" / "SKILL.md").is_file()
+    assert list_trash() == []
+
+    allowed = CliRunner().invoke(main, args)
+    assert allowed.exit_code == 0, allowed.output
+    assert not (target / "demo").exists()
+    entries = list_trash()
+    assert len(entries) == 1
+    assert entries[0].action == "uninstall"
+    assert fallback_lock in entries[0].lock_paths
+
 
 def test_uninstall_stale_only_locks_the_config_that_owns_the_target(
     tmp_path, monkeypatch
@@ -324,41 +457,16 @@ def test_uninstall_stale_only_locks_the_config_that_owns_the_target(
     skill_dir = source / "demo"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(SKILL.format(name="demo"), encoding="utf-8")
-    first = project / "skill-bridge.yaml"
-    first.write_text(
-        yaml.safe_dump(
-            {
-                "default_profile": "other",
-                "profiles": {
-                    "other": {
-                        "source": {"format": "generic", "path": str(source)},
-                        "targets": [
-                            {"format": "cursor", "path": str(tmp_path / "other")}
-                        ],
-                    }
-                },
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
+    first = write_profile_config(
+        project / "skill-bridge.yaml",
+        source,
+        tmp_path / "other",
+        profile="other",
+        target_format="cursor",
     )
     target = tmp_path / "tgt"
-    config = project / ".skill-bridge" / "skill-bridge.yaml"
-    config.parent.mkdir(parents=True)
-    config.write_text(
-        yaml.safe_dump(
-            {
-                "default_profile": "test",
-                "profiles": {
-                    "test": {
-                        "source": {"format": "generic", "path": str(source)},
-                        "targets": [{"format": "hermes", "path": str(target)}],
-                    }
-                },
-            },
-            sort_keys=False,
-        ),
-        encoding="utf-8",
+    config = write_profile_config(
+        project / ".skill-bridge" / "skill-bridge.yaml", source, target
     )
     run_sync(config_path=config)
     shutil.rmtree(skill_dir)

@@ -643,6 +643,114 @@ def test_forced_restore_saves_a_config_it_replaces_without_a_copy(tmp_path):
     assert config.read_text(encoding="utf-8") == "new-config\n"
 
 
+def test_trash_pin_protects_an_entry_from_pruning(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    monkeypatch.setenv(TRASH_MAX_AGE_ENV, "3650d")
+    keep_entry = trash_copy(
+        write_skill(tmp_path / "keep", "keep", generated=True),
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    drop_entry = trash_copy(
+        write_skill(tmp_path / "drop", "drop", generated=True),
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    fresh_entry = trash_copy(
+        write_skill(tmp_path / "fresh", "fresh", generated=True),
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    _set_trashed_at(keep_entry, datetime.now(timezone.utc) - timedelta(days=40))
+    _set_trashed_at(drop_entry, datetime.now(timezone.utc) - timedelta(days=35))
+    runner = CliRunner()
+
+    pinned = runner.invoke(main, ["trash", "pin", keep_entry.id])
+    assert pinned.exit_code == 0, pinned.output
+    assert "pinned" in pinned.output
+
+    listed = runner.invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    lines = listed.output.splitlines()
+    assert any("keep (hermes)" in line and "pinned" in line for line in lines)
+    assert not any("drop (hermes)" in line and "pinned" in line for line in lines)
+    listed_json = runner.invoke(main, ["trash", "list", "--json"])
+    rows = {row["skill"]: row for row in json.loads(listed_json.output)["entries"]}
+    assert rows["keep"]["pinned"] is True
+    assert rows["keep"]["protected"] is True
+    assert "pinned" not in rows["drop"]
+
+    # Automatic pruning keeps the pinned entry even though it is older than
+    # the limit and is not the newest entry.
+    pruned = prune_trash(older_than=timedelta(days=30), keep_newest=True)
+    assert [entry.id for entry in pruned] == [drop_entry.id]
+    assert {entry.id for entry in list_trash()} == {keep_entry.id, fresh_entry.id}
+
+    refused = runner.invoke(main, ["trash", "prune", "--older-than", "30d"])
+    assert refused.exit_code == 1
+    assert "protected" in refused.output
+    assert {entry.id for entry in list_trash()} == {keep_entry.id, fresh_entry.id}
+
+    unpinned = runner.invoke(main, ["trash", "unpin", keep_entry.id])
+    assert unpinned.exit_code == 0, unpinned.output
+    assert "unpinned" in unpinned.output
+
+    removed = runner.invoke(main, ["trash", "prune", "--older-than", "30d"])
+    assert removed.exit_code == 0, removed.output
+    assert [entry.id for entry in list_trash()] == [fresh_entry.id]
+
+    missing = runner.invoke(main, ["trash", "pin", "no-such-entry"])
+    assert missing.exit_code == 1
+
+
+def test_restore_force_dry_run_previews_replaced_copy_and_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("current-config\n", encoding="utf-8")
+    entry = snapshot_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="uninstall",
+        action="uninstall",
+        config_snapshots=[(config, "snapshot-config\n")],
+    )
+    shutil.rmtree(source)
+    write_skill(source.parent, "demo", body="# Hand-written\n")
+    config.write_text("new-config\n", encoding="utf-8")
+    runner = CliRunner()
+
+    preview = runner.invoke(main, ["restore", entry.id, "--force", "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    assert "would restore demo (hermes)" in preview.output
+    assert f"would replace {entry.original_path}" in preview.output
+    assert f"would write config {config}" in preview.output
+    assert "saved in the trash first" in preview.output
+    assert "# Hand-written" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert config.read_text(encoding="utf-8") == "new-config\n"
+    assert [item.id for item in list_trash()] == [entry.id]
+
+    preview_json = runner.invoke(
+        main, ["restore", entry.id, "--force", "--dry-run", "--json"]
+    )
+    assert preview_json.exit_code == 0, preview_json.output
+    row = json.loads(preview_json.output)["entries"][0]
+    assert row["would-replace"] is True
+    assert row["would-write-configs"] == [str(config)]
+    assert row["would-save"] == [str(entry.original_path), str(config)]
+
+    undo_preview = runner.invoke(main, ["undo", "--force", "--dry-run"])
+    assert undo_preview.exit_code == 0, undo_preview.output
+    assert f"would replace {entry.original_path}" in undo_preview.output
+
+    refused = runner.invoke(main, ["restore", entry.id, "--dry-run"])
+    assert refused.exit_code == 1
+    assert "already exists" in refused.output
+
+
 def test_restore_all_and_dry_run(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.console, "width", 400)
     one = write_skill(tmp_path / "one", "alpha")
@@ -947,7 +1055,7 @@ def test_restore_empty_removes_all_entries_and_supports_dry_run(tmp_path, monkey
 def test_restore_max_size_removes_oldest_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.console, "width", 400)
     for name in ("old", "new"):
-        source = write_skill(tmp_path / name, name, body="x" * 2000)
+        source = write_skill(tmp_path / name, name, body="x" * 2000, generated=True)
         trash_copy(
             source,
             target_format=AgentFormat.HERMES,
@@ -1094,7 +1202,7 @@ def test_trash_group_lists_and_empties(tmp_path, monkeypatch):
 def test_trash_group_prune_removes_oldest(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.console, "width", 400)
     for name in ("old", "new"):
-        source = write_skill(tmp_path / name, name, body="x" * 2000)
+        source = write_skill(tmp_path / name, name, body="x" * 2000, generated=True)
         trash_copy(
             source,
             target_format=AgentFormat.HERMES,
@@ -1115,6 +1223,111 @@ def test_trash_group_prune_removes_oldest(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "Removed 1 copy(ies)" in result.output
     assert [entry.id for entry in list_trash()] == [newest.id]
+
+
+def test_explicit_prune_requires_force_for_protected_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "hand")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    _set_trashed_at(entry, datetime.now(timezone.utc) - timedelta(days=40))
+    runner = CliRunner()
+
+    preview = runner.invoke(
+        main, ["trash", "prune", "--older-than", "30d", "--dry-run"]
+    )
+    assert preview.exit_code == 0, preview.output
+    assert "protected" in preview.output.lower()
+    assert "--force" in preview.output
+    assert [item.id for item in list_trash()] == [entry.id]
+
+    refused = runner.invoke(main, ["trash", "prune", "--older-than", "30d"])
+    assert refused.exit_code == 1
+    assert "Refusing to remove protected trash entries" in refused.output
+    assert "--force" in refused.output
+    assert [item.id for item in list_trash()] == [entry.id]
+
+    restore_refused = runner.invoke(main, ["restore", "--older-than", "30d"])
+    assert restore_refused.exit_code == 1
+    assert "Refusing to remove protected trash entries" in restore_refused.output
+    assert [item.id for item in list_trash()] == [entry.id]
+
+    forced = runner.invoke(main, ["trash", "prune", "--older-than", "30d", "--force"])
+    assert forced.exit_code == 0, forced.output
+    assert list_trash() == []
+
+
+def test_trash_list_marks_protected_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    hand = write_skill(tmp_path / "hand", "hand")
+    trash_copy(
+        hand,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    made = write_skill(tmp_path / "made", "made", generated=True)
+    trash_copy(
+        made,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    lines = listed.output.splitlines()
+    assert any("hand (hermes)" in line and "protected" in line for line in lines)
+    assert not any("made (hermes)" in line and "protected" in line for line in lines)
+
+    listed_json = runner.invoke(main, ["trash", "list", "--json"])
+    assert listed_json.exit_code == 0, listed_json.output
+    rows = {row["skill"]: row for row in json.loads(listed_json.output)["entries"]}
+    assert rows["hand"]["protected"] is True
+    assert "protected" not in rows["made"]
+
+
+def test_trash_prune_dry_run_marks_protected_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    old = datetime.now(timezone.utc) - timedelta(days=40)
+    hand = write_skill(tmp_path / "hand", "hand")
+    hand_entry = trash_copy(
+        hand,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    _set_trashed_at(hand_entry, old)
+    made = write_skill(tmp_path / "made", "made", generated=True)
+    made_entry = trash_copy(
+        made,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    _set_trashed_at(made_entry, old)
+    runner = CliRunner()
+
+    preview = runner.invoke(
+        main, ["trash", "prune", "--older-than", "30d", "--dry-run"]
+    )
+    assert preview.exit_code == 0, preview.output
+    lines = preview.output.splitlines()
+    assert any("hand (hermes)" in line and "protected" in line for line in lines)
+    assert not any("made (hermes)" in line and "protected" in line for line in lines)
+
+    preview_json = runner.invoke(
+        main, ["trash", "prune", "--older-than", "30d", "--dry-run", "--json"]
+    )
+    assert preview_json.exit_code == 0, preview_json.output
+    rows = {row["skill"]: row for row in json.loads(preview_json.output)["entries"]}
+    assert rows["hand"]["protected"] is True
+    assert "protected" not in rows["made"]
 
 
 def test_empty_trash_removes_incomplete_entries(tmp_path):
@@ -1446,7 +1659,7 @@ def test_trash_prune_cli_older_than_and_max_entries_json(tmp_path, monkeypatch):
     source = tmp_path / "src"
     entries = []
     for name in ("old", "mid", "new"):
-        skill = write_skill(source, name)
+        skill = write_skill(source, name, generated=True)
         entries.append(
             trash_copy(
                 skill,

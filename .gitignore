@@ -9,6 +9,7 @@ venv/
 converted-skills/
 demo-output/
 .skill-bridge/
+.skill-bridge.lock
 .pytest_cache/
 .coverage
 htmlcov/
