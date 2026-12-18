@@ -455,6 +455,48 @@ def test_restore_force_saves_the_replaced_copy_and_undo_brings_it_back(tmp_path)
     assert "# Old" in (after_undo[0].copy_dir / "SKILL.md").read_text(encoding="utf-8")
 
 
+def test_forced_restore_keeps_replaced_hand_written_skill_safe_from_automatic_pruning(
+    tmp_path, monkeypatch
+):
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n", generated=True)
+    entry = snapshot_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    shutil.rmtree(source)
+    write_skill(source.parent, "demo", body="# Hand-written\n")
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "0")
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "0B")
+
+    restore_entries([entry], force=True)
+
+    assert "# Old" in (source / "SKILL.md").read_text(encoding="utf-8")
+    restored = list_trash()
+    assert len(restored) == 1
+    replaced = restored[0]
+    assert replaced.action == "restore"
+    assert not (replaced.copy_dir / ".skill-bridge.json").exists()
+    assert "# Hand-written" in (replaced.copy_dir / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+    ordinary = write_skill(tmp_path / "other", "ordinary", generated=True)
+    ordinary_entry = trash_copy(
+        ordinary,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+
+    remaining = {item.id for item in list_trash()}
+    assert remaining == {replaced.id, ordinary_entry.id}
+    assert "# Hand-written" in (replaced.copy_dir / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_forced_restore_keeps_the_config_it_replaces_with_the_old_copy(tmp_path):
     source = write_skill(tmp_path / "src", "demo", body="# Old\n")
     config = tmp_path / "skill-bridge.yaml"
