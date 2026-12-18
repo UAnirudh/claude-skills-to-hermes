@@ -1618,7 +1618,7 @@ def _echo_trash_document(
             preview = previews[index]
             row["would-replace"] = preview.replace
             row["would-write-configs"] = [str(path) for path in preview.configs]
-            row["would-save"] = [str(path) for path in preview.saved]
+            row["would-save-to-trash"] = [str(path) for path in preview.saved]
         if restored is not None:
             row["restored-path"] = (
                 str(restored[index]) if restored[index] is not None else None

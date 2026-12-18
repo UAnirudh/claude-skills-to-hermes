@@ -740,7 +740,7 @@ def test_restore_force_dry_run_previews_replaced_copy_and_config(tmp_path, monke
     row = json.loads(preview_json.output)["entries"][0]
     assert row["would-replace"] is True
     assert row["would-write-configs"] == [str(config)]
-    assert row["would-save"] == [str(entry.original_path), str(config)]
+    assert row["would-save-to-trash"] == [str(entry.original_path), str(config)]
 
     undo_preview = runner.invoke(main, ["undo", "--force", "--dry-run"])
     assert undo_preview.exit_code == 0, undo_preview.output

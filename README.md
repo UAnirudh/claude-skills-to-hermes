@@ -776,7 +776,9 @@ run while another run is pruning or writing entries. A restore or undo also
 takes the profile lock of the run that saved the copy. `restore --json`,
 `undo --json`, and `trash list|empty|prune --json` print JSON reports; `restore
 --json` and `undo --json` give the ids that saved what they replaced under
-`replaced`. `sync --json` and `uninstall` include the trash id when an old copy
+`replaced`. With `--dry-run`, each entry also has `would-replace` (true when an
+existing copy is replaced), `would-write-configs`, and `would-save-to-trash`
+(paths). `sync --json` and `uninstall` include the trash id when an old copy
 was saved.
 
 ## Reverse conversion

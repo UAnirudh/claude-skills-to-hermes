@@ -1112,18 +1112,7 @@ def restore_entries_outcomes(
         exclusive_run(trash_lock_path()),
         trash_batch(lock_paths=locks),
     ):
-        seen: set[str] = set()
-        for entry in entries:
-            if not _entry_has_copy(entry):
-                raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
-            destination = Path(entry.original_path)
-            key = os.path.normcase(os.path.abspath(destination))
-            if key in seen:
-                raise TrashError(
-                    f"More than one trash entry restores to {destination}; "
-                    "restore them one at a time."
-                )
-            seen.add(key)
+        _check_restore_entries(entries)
         for entry in entries:
             destination = Path(entry.original_path)
             if (destination.exists() or destination.is_symlink()) and not force:
@@ -1158,10 +1147,24 @@ def restore_entries(
     ]
 
 
+def _check_restore_entries(entries: Iterable[TrashEntry]) -> None:
+    """Refuse copies that are missing or that share one destination."""
+    seen: set[str] = set()
+    for entry in entries:
+        if not _entry_has_copy(entry):
+            raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+        destination = Path(entry.original_path)
+        key = os.path.normcase(os.path.abspath(destination))
+        if key in seen:
+            raise TrashError(
+                f"More than one trash entry restores to {destination}; "
+                "restore them one at a time."
+            )
+        seen.add(key)
+
+
 def _preview_entry(entry: TrashEntry, *, force: bool) -> RestorePreview:
-    """Describe one restore without changing disk or trash."""
-    if not _entry_has_copy(entry):
-        raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+    """Describe one checked restore without changing disk or trash."""
     destination = Path(entry.original_path)
     exists = destination.exists() or destination.is_symlink()
     if exists and not force:
@@ -1193,50 +1196,36 @@ def preview_restore_entries(
         _restore_locks(entries, wait=lock_wait),
         exclusive_run(trash_lock_path()),
     ):
-        seen: set[str] = set()
-        for entry in entries:
-            if not _entry_has_copy(entry):
-                raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
-            destination = Path(entry.original_path)
-            key = os.path.normcase(os.path.abspath(destination))
-            if key in seen:
-                raise TrashError(
-                    f"More than one trash entry restores to {destination}; "
-                    "restore them one at a time."
-                )
-            seen.add(key)
+        _check_restore_entries(entries)
         return [_preview_entry(entry, force=force) for entry in entries]
+
+
+def _last_restore_entries() -> list[TrashEntry]:
+    """The newest entry, or every entry in the newest batch."""
+    with exclusive_run(trash_lock_path()):
+        entries = list_trash()
+        if not entries:
+            raise TrashError("Trash is empty.")
+        newest = entries[0]
+        if newest.batch_id:
+            return [entry for entry in entries if entry.batch_id == newest.batch_id]
+        return [newest]
 
 
 def preview_undo_last(
     *, force: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
 ) -> list[RestorePreview]:
     """Describe what restoring the newest entry or batch would do."""
-    with exclusive_run(trash_lock_path()):
-        entries = list_trash()
-        if not entries:
-            raise TrashError("Trash is empty.")
-        newest = entries[0]
-        if newest.batch_id:
-            selected = [entry for entry in entries if entry.batch_id == newest.batch_id]
-        else:
-            selected = [newest]
-    return preview_restore_entries(selected, force=force, lock_wait=lock_wait)
+    return preview_restore_entries(
+        _last_restore_entries(), force=force, lock_wait=lock_wait
+    )
 
 
 def undo_last_outcomes(
     *, force: bool = False, dry_run: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
 ) -> list[RestoreOutcome]:
     """Restore the newest entry or batch, with the entries that saved what it replaced."""
-    with exclusive_run(trash_lock_path()):
-        entries = list_trash()
-        if not entries:
-            raise TrashError("Trash is empty.")
-        newest = entries[0]
-        if newest.batch_id:
-            selected = [entry for entry in entries if entry.batch_id == newest.batch_id]
-        else:
-            selected = [newest]
+    selected = _last_restore_entries()
     if dry_run:
         return [
             RestoreOutcome(entry=preview.entry, path=preview.path)
