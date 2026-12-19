@@ -321,9 +321,10 @@ def trash_entry_size(entry: TrashEntry) -> int:
     return _tree_size(entry.entry_dir)
 
 
-def trash_size() -> int:
-    """Bytes the trash holds."""
-    return sum(trash_entry_size(entry) for entry in list_trash())
+def trash_size(entries: Iterable[TrashEntry] | None = None) -> int:
+    """Bytes the trash holds, or the entries given."""
+    items = list_trash() if entries is None else entries
+    return sum(trash_entry_size(entry) for entry in items)
 
 
 def _remove_tree(path: Path) -> None:

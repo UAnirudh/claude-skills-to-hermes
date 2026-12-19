@@ -2100,3 +2100,49 @@ def test_restore_refuses_a_changed_saved_file_entry(tmp_path):
 
     assert config.read_text(encoding="utf-8") == "current: true\n"
     assert [item.id for item in list_trash()] == [entry.id]
+
+
+def test_trash_list_shows_usage_against_the_limits(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "5")
+    monkeypatch.setenv(TRASH_MAX_BYTES_ENV, "1MiB")
+    for name in ("one", "two"):
+        trash_copy(
+            write_skill(tmp_path / "src", name, generated=True),
+            target_format=AgentFormat.HERMES,
+            reason="test",
+            action="uninstall",
+        )
+    size = trash_size()
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert (
+        f"Using {cli._format_bytes(size)} of 1.0 MiB, 2 of 5 entries." in listed.output
+    )
+
+    restored_list = runner.invoke(main, ["restore"])
+    assert restored_list.exit_code == 0, restored_list.output
+    assert "2 of 5 entries." in restored_list.output
+
+    listed_json = runner.invoke(main, ["trash", "list", "--json"])
+    assert listed_json.exit_code == 0, listed_json.output
+    summary = json.loads(listed_json.output)["summary"]
+    assert summary == {
+        "entries": 2,
+        "size-bytes": size,
+        "max-bytes": 1024 * 1024,
+        "max-entries": 5,
+    }
+
+
+def test_trash_list_shows_usage_when_empty(monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "7")
+    monkeypatch.delenv(TRASH_MAX_BYTES_ENV, raising=False)
+
+    listed = CliRunner().invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert "Trash is empty." in listed.output
+    assert "Using 0 B of 100.0 MiB, 0 of 7 entries." in listed.output

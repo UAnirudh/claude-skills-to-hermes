@@ -1607,8 +1607,13 @@ def _echo_trash_document(
     restored: list[Path | None] | None = None,
     replaced: list[tuple[TrashEntry, ...]] | None = None,
     previews: list[RestorePreview] | None = None,
+    usage: tuple[int, int, int] | None = None,
 ) -> None:
-    """Print one machine-readable trash report."""
+    """Print one machine-readable trash report.
+
+    ``usage`` is the used size, size limit and entry limit, added to the
+    summary of a trash list report.
+    """
     rows: list[dict[str, object]] = []
     for index, entry in enumerate(entries):
         row = entry.to_dict()
@@ -1626,6 +1631,12 @@ def _echo_trash_document(
         if replaced is not None:
             row["replaced"] = [item.id for item in replaced[index]]
         rows.append(row)
+    summary: dict[str, int] = {"entries": len(rows)}
+    if usage is not None:
+        size_bytes, max_bytes, max_entries = usage
+        summary["size-bytes"] = size_bytes
+        summary["max-bytes"] = max_bytes
+        summary["max-entries"] = max_entries
     click.echo(
         json.dumps(
             {
@@ -1633,7 +1644,7 @@ def _echo_trash_document(
                 "dry-run": dry_run,
                 "action": action,
                 "entries": rows,
-                "summary": {"entries": len(rows)},
+                "summary": summary,
             },
             indent=2,
         )
@@ -1695,10 +1706,22 @@ def _trash_marker(entry: TrashEntry) -> str:
 def _print_trash(root: Path, *, as_json: bool = False) -> None:
     """List every copy kept in the trash, with the id to restore it."""
     entries = list_trash()
+    size = trash_size(entries)
+    max_size = trash_max_bytes()
+    max_count = trash_max_entries()
     if as_json:
-        _echo_trash_document(entries, dry_run=False, action="list")
+        _echo_trash_document(
+            entries,
+            dry_run=False,
+            action="list",
+            usage=(size, max_size, max_count),
+        )
         return
     console.print(f"[bold]Trash:[/bold] {escape(str(root))}")
+    console.print(
+        f"[dim]Using {_format_bytes(size)} of {_format_bytes(max_size)}, "
+        f"{len(entries)} of {max_count} entries.[/dim]"
+    )
     if not entries:
         console.print("[dim]Trash is empty.[/dim]")
         return

@@ -769,6 +769,9 @@ skill-bridge trash prune --max-size 50MB
 skill-bridge trash prune --older-than 30d --max-entries 100
 ```
 
+`skill-bridge trash list` (and `restore` with no id) shows the used size and
+entry count next to the size and entry limits. Its JSON report puts
+`size-bytes`, `max-bytes` and `max-entries` in `summary`.
 `--empty` removes every entry. `--max-size SIZE` removes the oldest entries
 until the trash fits SIZE. `--older-than AGE` removes entries older than AGE,
 and `--max-entries N` keeps only the N newest entries. All accept `--dry-run`.
