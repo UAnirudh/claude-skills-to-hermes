@@ -366,6 +366,32 @@ def _copy_exists(copy_dir: Path, kind: str) -> bool:
     return False
 
 
+def _copy_manifest(entry_dir: Path, copy_dir: Path, kind: str) -> list[dict[str, Any]]:
+    """Paths, sizes and link targets of a saved copy, for restore checks."""
+    if kind == "file":
+        relative = copy_dir.relative_to(entry_dir).as_posix()
+        if copy_dir.is_symlink():
+            return [{"path": relative, "link": os.readlink(copy_dir)}]
+        return [{"path": relative, "size": copy_dir.stat().st_size}]
+    items: list[dict[str, Any]] = []
+    pending = [copy_dir]
+    while pending:
+        folder = pending.pop()
+        with os.scandir(folder) as handle:
+            children = sorted(handle, key=lambda item: item.name)
+        for child in children:
+            path = Path(child.path)
+            relative = path.relative_to(entry_dir).as_posix()
+            if child.is_symlink():
+                items.append({"path": relative, "link": os.readlink(path)})
+            elif child.is_dir(follow_symlinks=False):
+                items.append({"path": relative, "dir": True})
+                pending.append(path)
+            elif child.is_file(follow_symlinks=False):
+                items.append({"path": relative, "size": child.stat().st_size})
+    return items
+
+
 def _entry_from_dir(entry_dir: Path) -> TrashEntry | None:
     """Read one entry directory, or None when it is incomplete or damaged."""
     copy_dir = entry_dir / COPY_DIRNAME
@@ -528,7 +554,9 @@ def _create_entry(
             else:
                 shutil.copytree(source, copy_dir, symlinks=True)
             copied = True
-            _write_meta(entry_dir, entry.to_dict())
+            data = entry.to_dict()
+            data["copy-manifest"] = _copy_manifest(entry_dir, copy_dir, kind)
+            _write_meta(entry_dir, data)
         except OSError:
             if not copied:
                 _remove_tree(entry_dir)
@@ -958,6 +986,7 @@ def restore_entry(
         exclusive_run(trash_lock_path()),
         trash_batch(lock_paths=locks),
     ):
+        _check_restore_entries([entry])
         return _restore_entry_outcome(entry, force=force, auto_prune=True).path
 
 
@@ -1147,12 +1176,137 @@ def restore_entries(
     ]
 
 
+_READ_CHUNK = 1024 * 1024
+
+
+def _read_copy_file(path: Path) -> None:
+    """Read a saved file from start to end so a damaged file stops a restore."""
+    with path.open("rb") as handle:
+        while handle.read(_READ_CHUNK):
+            pass
+
+
+def _unreadable_copy_message(entry: TrashEntry, path: Path, exc: OSError) -> str:
+    return (
+        f"Trash entry {entry.id} is incomplete or unreadable: "
+        f"could not read {path}: {exc}"
+    )
+
+
+def _read_copy_manifest(entry: TrashEntry) -> list[dict[str, Any]] | None:
+    """The saved copy manifest from the entry's final metadata, if any."""
+    data = _read_json(entry.entry_dir / META_FILENAME)
+    if data is None:
+        return None
+    raw = data.get("copy-manifest")
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise TrashError(
+            f"Trash entry {entry.id} is incomplete or unreadable: "
+            "its saved copy list is damaged."
+        )
+    return raw
+
+
+def _check_copy_manifest(entry: TrashEntry) -> None:
+    """Refuse a copy that no longer matches the files saved with its entry."""
+    manifest = _read_copy_manifest(entry)
+    if manifest is None:
+        return
+    for item in manifest:
+        relative = item.get("path")
+        if not isinstance(relative, str) or not relative:
+            raise TrashError(
+                f"Trash entry {entry.id} is incomplete or unreadable: "
+                "its saved copy list is damaged."
+            )
+        parts = Path(relative)
+        if parts.is_absolute() or ".." in parts.parts:
+            raise TrashError(
+                f"Trash entry {entry.id} is incomplete or unreadable: "
+                f"the saved path {relative} is not inside the trash entry."
+            )
+        path = entry.entry_dir / parts
+        try:
+            if "link" in item:
+                ok = path.is_symlink() and os.readlink(path) == item["link"]
+            elif "size" in item:
+                ok = (
+                    not path.is_symlink()
+                    and path.is_file()
+                    and path.stat().st_size == item["size"]
+                )
+            elif item.get("dir") is True:
+                ok = path.is_dir() and not path.is_symlink()
+            else:
+                ok = False
+        except OSError as exc:
+            raise TrashError(_unreadable_copy_message(entry, path, exc)) from exc
+        if not ok:
+            raise TrashError(
+                f"Trash entry {entry.id} is incomplete or unreadable: "
+                f"{path} does not match the saved copy."
+            )
+
+
+def _check_copy_tree(entry: TrashEntry) -> None:
+    """Read every folder, file and link inside a saved directory copy."""
+    pending = [entry.copy_dir]
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as handle:
+                children = list(handle)
+        except OSError as exc:
+            raise TrashError(_unreadable_copy_message(entry, folder, exc)) from exc
+        for item in children:
+            path = Path(item.path)
+            try:
+                if item.is_symlink():
+                    os.readlink(path)
+                elif item.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif item.is_file(follow_symlinks=False):
+                    _read_copy_file(path)
+                else:
+                    raise TrashError(
+                        f"Trash entry {entry.id} is incomplete or unreadable: "
+                        f"{path} is not a file, folder or link."
+                    )
+            except OSError as exc:
+                raise TrashError(_unreadable_copy_message(entry, path, exc)) from exc
+
+
+def _check_entry_copy(entry: TrashEntry) -> None:
+    """Refuse a saved copy that is missing, incomplete or unreadable."""
+    if not _entry_has_copy(entry):
+        raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+    copy_dir = entry.copy_dir
+    if entry.kind == "dir":
+        if not copy_dir.is_dir() or copy_dir.is_symlink():
+            raise TrashError(f"Trash entry {entry.id} has no complete copy to restore.")
+        _check_copy_manifest(entry)
+        _check_copy_tree(entry)
+        return
+    if entry.kind == "file":
+        try:
+            if copy_dir.is_symlink():
+                os.readlink(copy_dir)
+            else:
+                _read_copy_file(copy_dir)
+        except OSError as exc:
+            raise TrashError(_unreadable_copy_message(entry, copy_dir, exc)) from exc
+        _check_copy_manifest(entry)
+        return
+    raise TrashError(f"Trash entry {entry.id} has no complete copy to restore.")
+
+
 def _check_restore_entries(entries: Iterable[TrashEntry]) -> None:
-    """Refuse copies that are missing or that share one destination."""
+    """Refuse copies that are damaged or that share one destination."""
     seen: set[str] = set()
     for entry in entries:
-        if not _entry_has_copy(entry):
-            raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
+        _check_entry_copy(entry)
         destination = Path(entry.original_path)
         key = os.path.normcase(os.path.abspath(destination))
         if key in seen:

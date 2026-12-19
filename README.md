@@ -699,7 +699,10 @@ skill-bridge restore <id> --force
 skill-bridge restore --dry-run
 ```
 
-A restore puts the copy back at its original path and removes that entry from
+Before a restore changes anything, it checks that the saved copy is complete
+and readable. A missing file, a changed file or a file that cannot be read
+stops the restore with exit code 1, and `--dry-run` reports the same error. A
+restore puts the copy back at its original path and removes that entry from
 the trash. If a copy is already there, restore keeps both and exits 1 unless
 `--force` is passed; `--force` saves the copy it replaces in the trash first
 and then replaces it. `--all` restores every entry, and `--dry-run` shows what

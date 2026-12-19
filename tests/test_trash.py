@@ -2007,3 +2007,96 @@ def test_restore_batch_checks_config_before_moving_any_copy(tmp_path):
     assert sorted(item.id for item in list_trash()) == sorted(
         [normal_entry.id, bad_entry.id]
     )
+
+
+def test_restore_refuses_a_saved_copy_missing_a_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    (source / "notes.txt").write_text("notes\n", encoding="utf-8")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    write_skill(source.parent, "demo", body="# New\n")
+    (entry.copy_dir / "notes.txt").unlink()
+
+    with pytest.raises(TrashError, match="incomplete or unreadable"):
+        restore_entry(entry, force=True)
+
+    assert "# New" in (source / "SKILL.md").read_text(encoding="utf-8")
+    assert [item.id for item in list_trash()] == [entry.id]
+
+    preview = CliRunner().invoke(main, ["restore", entry.id, "--force", "--dry-run"])
+    assert preview.exit_code == 1
+    assert "incomplete or unreadable" in preview.output
+
+
+def test_restore_refuses_a_saved_file_that_changed_size(tmp_path):
+    source = write_skill(tmp_path / "src", "demo", body="# Old and long\n")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    (entry.copy_dir / "SKILL.md").write_text("short\n", encoding="utf-8")
+
+    with pytest.raises(TrashError, match="does not match the saved copy"):
+        restore_entry(entry)
+
+    assert not source.exists()
+    assert [item.id for item in list_trash()] == [entry.id]
+
+
+def test_restore_checks_every_saved_copy_before_moving_one(tmp_path, monkeypatch):
+    first = write_skill(tmp_path / "one", "alpha", body="# Alpha\n")
+    second = write_skill(tmp_path / "two", "beta", body="# Beta\n")
+    first_entry = trash_copy(
+        first,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    second_entry = trash_copy(
+        second,
+        target_format=AgentFormat.HERMES,
+        reason="created by skill-bridge",
+        action="uninstall",
+    )
+    original = trash._read_copy_file
+    bad = second_entry.copy_dir / "SKILL.md"
+
+    def unreadable(path):
+        if Path(path) == bad:
+            raise PermissionError("denied")
+        original(path)
+
+    monkeypatch.setattr(trash, "_read_copy_file", unreadable)
+
+    with pytest.raises(TrashError, match="could not read"):
+        restore_entries([first_entry, second_entry])
+
+    assert not first.exists()
+    assert not second.exists()
+    assert sorted(item.id for item in list_trash()) == sorted(
+        [first_entry.id, second_entry.id]
+    )
+
+    with pytest.raises(TrashError, match="could not read"):
+        restore_entry(second_entry)
+
+
+def test_restore_refuses_a_changed_saved_file_entry(tmp_path):
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("original: true\n", encoding="utf-8")
+    entry = snapshot_file(config, target_format="config", reason="test")
+    config.write_text("current: true\n", encoding="utf-8")
+    entry.copy_dir.write_text("tampered\n", encoding="utf-8")
+
+    with pytest.raises(TrashError, match="does not match the saved copy"):
+        restore_entry(entry, force=True)
+
+    assert config.read_text(encoding="utf-8") == "current: true\n"
+    assert [item.id for item in list_trash()] == [entry.id]
