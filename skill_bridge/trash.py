@@ -471,6 +471,53 @@ def list_trash() -> list[TrashEntry]:
     return entries
 
 
+@dataclass(frozen=True)
+class DamagedEntry:
+    """A trash folder that cannot be read as a complete entry."""
+
+    id: str
+    entry_dir: Path
+    reason: str
+
+
+def damaged_entry_size(item: DamagedEntry) -> int:
+    """Bytes one damaged trash folder holds."""
+    return _tree_size(item.entry_dir)
+
+
+def list_damaged_trash() -> list[DamagedEntry]:
+    """Trash folders that are not complete entries, in name order."""
+    root = trash_root()
+    try:
+        candidates = sorted(root.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return []
+    damaged: list[DamagedEntry] = []
+    for path in candidates:
+        if path.name.startswith(".") or not path.is_dir():
+            continue
+        if _entry_from_dir(path) is not None:
+            continue
+        damaged.append(
+            DamagedEntry(
+                id=path.name,
+                entry_dir=path,
+                reason="metadata or copy is missing or unreadable",
+            )
+        )
+    return damaged
+
+
+def remove_damaged_trash(*, dry_run: bool = False) -> list[DamagedEntry]:
+    """Remove trash folders that are not complete entries."""
+    with exclusive_run(trash_lock_path()):
+        damaged = list_damaged_trash()
+        if not dry_run:
+            for item in damaged:
+                _remove_tree(item.entry_dir)
+        return damaged
+
+
 def _entry_time(entry: TrashEntry) -> datetime | None:
     """When an entry was saved, or None when its timestamp cannot be read."""
     try:
@@ -651,6 +698,19 @@ def find_entry(identifier: str) -> TrashEntry:
             f"'{identifier}' matches more than one trash entry: {ids}. Use the full id."
         )
     return matches[0]
+
+
+def remove_entry(identifier: str, *, force: bool = False) -> TrashEntry:
+    """Remove one trash entry, refusing a protected entry without force."""
+    with exclusive_run(trash_lock_path()):
+        entry = find_entry(identifier)
+        if is_protected_entry(entry) and not force:
+            raise TrashError(
+                f"Refusing to remove protected trash entry {entry.skill_name} "
+                f"({entry.target_format}). Pass --force to remove it."
+            )
+        _remove_tree(entry.entry_dir)
+        return entry
 
 
 def set_entry_pinned(identifier: str, pinned: bool) -> TrashEntry:
@@ -886,19 +946,32 @@ def _replacement_entries(
     return saved
 
 
+def _same_path(first: Path, second: Path) -> bool:
+    """True when two paths name the same location after normalization."""
+    return os.path.normcase(os.path.abspath(first)) == os.path.normcase(
+        os.path.abspath(second)
+    )
+
+
 def _restore_entry_outcome(
-    entry: TrashEntry, *, force: bool, auto_prune: bool
+    entry: TrashEntry,
+    *,
+    force: bool,
+    auto_prune: bool,
+    destination: Path | None = None,
 ) -> RestoreOutcome:
     if not _entry_has_copy(entry):
         raise TrashError(f"Trash entry {entry.id} has no copy to restore.")
-    destination = Path(entry.original_path)
+    original = Path(entry.original_path)
+    destination = original if destination is None else destination
+    restore_to_original = _same_path(destination, original)
     with exclusive_run(trash_lock_path()), trash_batch():
         exists = destination.exists() or destination.is_symlink()
         if exists and not force:
             raise TrashError(
                 f"{destination} already exists; use --force to replace it."
             )
-        writes = _plan_config_writes(entry, force=force)
+        writes = _plan_config_writes(entry, force=force) if restore_to_original else []
         old_configs = [
             (item.path, item.previous)
             for item in writes
@@ -969,8 +1042,35 @@ def _restore_locks(
         yield ordered
 
 
+def restore_entry_outcome(
+    entry: TrashEntry,
+    *,
+    force: bool = False,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
+    destination: Path | None = None,
+) -> RestoreOutcome:
+    """Restore one entry and return it with the entries that saved replacements.
+
+    ``destination`` puts the copy at another path. That path gets no config
+    changes, because the saved config files belong to the original location.
+    """
+    with (
+        _restore_locks([entry], wait=lock_wait) as locks,
+        exclusive_run(trash_lock_path()),
+        trash_batch(lock_paths=locks),
+    ):
+        _check_restore_entries([entry])
+        return _restore_entry_outcome(
+            entry, force=force, auto_prune=True, destination=destination
+        )
+
+
 def restore_entry(
-    entry: TrashEntry, *, force: bool = False, lock_wait: float = DEFAULT_LOCK_WAIT
+    entry: TrashEntry,
+    *,
+    force: bool = False,
+    lock_wait: float = DEFAULT_LOCK_WAIT,
+    destination: Path | None = None,
 ) -> Path:
     """Put one trashed copy back at its original path.
 
@@ -980,15 +1080,12 @@ def restore_entry(
     too. The restored copy is staged beside the skills folder and swapped in
     with renames, so a failed restore leaves the destination as it was. The
     restore waits for the profile lock that sync and watch hold, so neither
-    can write the same destination while the restore runs.
+    can write the same destination while the restore runs. ``destination``
+    restores the copy at another path instead.
     """
-    with (
-        _restore_locks([entry], wait=lock_wait) as locks,
-        exclusive_run(trash_lock_path()),
-        trash_batch(lock_paths=locks),
-    ):
-        _check_restore_entries([entry])
-        return _restore_entry_outcome(entry, force=force, auto_prune=True).path
+    return restore_entry_outcome(
+        entry, force=force, lock_wait=lock_wait, destination=destination
+    ).path
 
 
 def empty_trash(*, dry_run: bool = False) -> list[TrashEntry]:
@@ -1153,9 +1250,18 @@ def restore_entries_outcomes(
             _plan_config_writes(entry, force=force)
         outcomes: list[RestoreOutcome] = []
         for entry in entries:
-            outcomes.append(
-                _restore_entry_outcome(entry, force=force, auto_prune=False)
-            )
+            try:
+                outcomes.append(
+                    _restore_entry_outcome(entry, force=force, auto_prune=False)
+                )
+            except TrashError as exc:
+                if not outcomes:
+                    raise
+                done = ", ".join(outcome.entry.id for outcome in outcomes)
+                raise TrashError(
+                    f"{exc} Already restored: {done}. "
+                    "The remaining copies were not restored."
+                ) from exc
         # Only once every restore is done: pruning while another selected
         # entry is still waiting could delete the copy it is about to put back.
         _auto_prune()
@@ -1303,6 +1409,36 @@ def _check_entry_copy(entry: TrashEntry) -> None:
     raise TrashError(f"Trash entry {entry.id} has no complete copy to restore.")
 
 
+@dataclass(frozen=True)
+class VerifyProblem:
+    """One trash entry or folder that failed the verify check."""
+
+    id: str
+    skill_name: str
+    message: str
+
+
+def verify_trash() -> tuple[int, list[VerifyProblem]]:
+    """Check every trash entry and return the entries checked and the problems."""
+    with exclusive_run(trash_lock_path()):
+        entries = list_trash()
+        problems: list[VerifyProblem] = []
+        for entry in entries:
+            try:
+                _check_entry_copy(entry)
+            except TrashError as exc:
+                problems.append(VerifyProblem(entry.id, entry.skill_name, str(exc)))
+        for damaged in list_damaged_trash():
+            problems.append(
+                VerifyProblem(
+                    damaged.id,
+                    damaged.id,
+                    f"damaged trash entry: {damaged.reason}",
+                )
+            )
+        return len(entries), problems
+
+
 def _check_restore_entries(entries: Iterable[TrashEntry]) -> None:
     """Refuse copies that are damaged or that share one destination."""
     seen: set[str] = set()
@@ -1318,20 +1454,24 @@ def _check_restore_entries(entries: Iterable[TrashEntry]) -> None:
         seen.add(key)
 
 
-def _preview_entry(entry: TrashEntry, *, force: bool) -> RestorePreview:
+def _preview_entry(
+    entry: TrashEntry, *, force: bool, destination: Path | None = None
+) -> RestorePreview:
     """Describe one checked restore without changing disk or trash."""
-    destination = Path(entry.original_path)
-    exists = destination.exists() or destination.is_symlink()
+    original = Path(entry.original_path)
+    target = original if destination is None else destination
+    restore_to_original = _same_path(target, original)
+    exists = target.exists() or target.is_symlink()
     if exists and not force:
-        raise TrashError(f"{destination} already exists; use --force to replace it.")
-    writes = _plan_config_writes(entry, force=force)
+        raise TrashError(f"{target} already exists; use --force to replace it.")
+    writes = _plan_config_writes(entry, force=force) if restore_to_original else []
     replace = exists and force
-    saved: list[Path] = [destination] if replace else []
+    saved: list[Path] = [target] if replace else []
     if force:
         saved.extend(item.path for item in writes if item.previous is not None)
     return RestorePreview(
         entry=entry,
-        path=destination,
+        path=target,
         replace=replace,
         configs=tuple(item.path for item in writes),
         saved=tuple(saved),
@@ -1343,16 +1483,22 @@ def preview_restore_entries(
     *,
     force: bool = False,
     lock_wait: float = DEFAULT_LOCK_WAIT,
+    destination: Path | None = None,
 ) -> list[RestorePreview]:
     """Check and describe what restoring entries would do, changing nothing."""
     if not entries:
         return []
+    if destination is not None and len(entries) != 1:
+        raise TrashError("Restoring to another path needs exactly one entry.")
     with (
         _restore_locks(entries, wait=lock_wait),
         exclusive_run(trash_lock_path()),
     ):
         _check_restore_entries(entries)
-        return [_preview_entry(entry, force=force) for entry in entries]
+        return [
+            _preview_entry(entry, force=force, destination=destination)
+            for entry in entries
+        ]
 
 
 def _last_restore_entries() -> list[TrashEntry]:

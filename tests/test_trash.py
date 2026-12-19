@@ -2134,6 +2134,7 @@ def test_trash_list_shows_usage_against_the_limits(tmp_path, monkeypatch):
         "size-bytes": size,
         "max-bytes": 1024 * 1024,
         "max-entries": 5,
+        "over-limit": False,
     }
 
 
@@ -2146,3 +2147,307 @@ def test_trash_list_shows_usage_when_empty(monkeypatch):
     assert listed.exit_code == 0, listed.output
     assert "Trash is empty." in listed.output
     assert "Using 0 B of 100.0 MiB, 0 of 7 entries." in listed.output
+
+
+def test_trash_list_shows_damaged_entries_and_prune_removes_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    damaged = trash_root() / "broken-entry"
+    (damaged / COPY_DIRNAME).mkdir(parents=True)
+    (damaged / META_FILENAME).write_text("{not json", encoding="utf-8")
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert "broken-entry" in listed.output
+    assert "damaged" in listed.output
+
+    listed_json = runner.invoke(main, ["trash", "list", "--json"])
+    document = json.loads(listed_json.output)
+    assert document["damaged-entries"] == [
+        {
+            "id": "broken-entry",
+            "reason": "metadata or copy is missing or unreadable",
+        }
+    ]
+
+    preview = runner.invoke(main, ["trash", "prune", "--dry-run"])
+    assert preview.exit_code == 0, preview.output
+    assert "broken-entry" in preview.output
+    assert damaged.exists()
+
+    pruned = runner.invoke(main, ["trash", "prune"])
+    assert pruned.exit_code == 0, pruned.output
+    assert "broken-entry" in pruned.output
+    assert not damaged.exists()
+
+
+def test_trash_verify_reports_good_and_damaged_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "demo")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    runner = CliRunner()
+
+    good = runner.invoke(main, ["trash", "verify"])
+    assert good.exit_code == 0, good.output
+    assert "all are complete and readable" in good.output
+
+    (entry.copy_dir / "SKILL.md").unlink()
+    bad = runner.invoke(main, ["trash", "verify"])
+    assert bad.exit_code == 1
+    assert "damaged" in bad.output
+    assert entry.id in bad.output
+
+    bad_json = runner.invoke(main, ["trash", "verify", "--json"])
+    assert bad_json.exit_code == 1
+    document = json.loads(bad_json.output)
+    assert document["ok"] is False
+    assert document["checked"] == 1
+    assert document["problems"][0]["id"] == entry.id
+
+
+def test_trash_list_warns_when_over_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    monkeypatch.setenv(TRASH_MAX_AGE_ENV, "3650d")
+    for name in ("one", "two"):
+        trash_copy(
+            write_skill(tmp_path / "src", name, generated=True),
+            target_format=AgentFormat.HERMES,
+            reason="test",
+            action="uninstall",
+        )
+    monkeypatch.setenv(TRASH_MAX_ENTRIES_ENV, "1")
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert "Trash is over its limit" in listed.output
+
+    listed_json = runner.invoke(main, ["trash", "list", "--json"])
+    document = json.loads(listed_json.output)
+    assert document["summary"]["over-limit"] is True
+
+
+def test_restore_to_another_path_skips_original_and_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "demo", body="# Old\n")
+    config = tmp_path / "skill-bridge.yaml"
+    config.write_text("current-config\n", encoding="utf-8")
+    entry = snapshot_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="uninstall",
+        action="uninstall",
+        config_snapshots=[(config, "snapshot-config\n")],
+    )
+    shutil.rmtree(source)
+    config.write_text("new-config\n", encoding="utf-8")
+    target = tmp_path / "recovered"
+    runner = CliRunner()
+
+    preview = runner.invoke(
+        main, ["restore", entry.id, "--to", str(target), "--dry-run"]
+    )
+    assert preview.exit_code == 0, preview.output
+    assert str(target) in preview.output
+    assert not target.exists()
+
+    restored = runner.invoke(main, ["restore", entry.id, "--to", str(target)])
+    assert restored.exit_code == 0, restored.output
+    assert "# Old" in (target / "SKILL.md").read_text(encoding="utf-8")
+    assert config.read_text(encoding="utf-8") == "new-config\n"
+    assert not source.exists()
+    assert list_trash() == []
+
+    other = write_skill(tmp_path / "src2", "demo", body="# Other\n")
+    second = trash_copy(
+        other,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    occupied = tmp_path / "occupied.txt"
+    occupied.write_text("occupied\n", encoding="utf-8")
+    refused = runner.invoke(main, ["restore", second.id, "--to", str(occupied)])
+    assert refused.exit_code == 1
+    assert "already exists" in refused.output
+    forced = runner.invoke(
+        main, ["restore", second.id, "--to", str(occupied), "--force"]
+    )
+    assert forced.exit_code == 0, forced.output
+    assert "# Other" in (occupied / "SKILL.md").read_text(encoding="utf-8")
+    saved = list_trash()
+    assert len(saved) == 1
+    assert saved[0].kind == "file"
+    assert saved[0].copy_dir.read_text(encoding="utf-8") == "occupied\n"
+
+    bad = runner.invoke(main, ["restore", "--all", "--to", str(target)])
+    assert bad.exit_code == 2
+
+
+def test_trash_list_shows_size_of_each_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    source = write_skill(tmp_path / "src", "demo")
+    entry = trash_copy(
+        source,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    runner = CliRunner()
+
+    listed = runner.invoke(main, ["trash", "list"])
+    assert listed.exit_code == 0, listed.output
+    assert cli._format_bytes(trash_entry_size(entry)) in listed.output
+
+    listed_json = runner.invoke(main, ["trash", "list", "--json"])
+    document = json.loads(listed_json.output)
+    assert document["entries"][0]["size-bytes"] == trash_entry_size(entry)
+
+
+def test_trash_list_filters_by_skill_action_and_age(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    monkeypatch.setenv(TRASH_MAX_AGE_ENV, "3650d")
+    old = datetime.now(timezone.utc) - timedelta(days=40)
+    for name, action in (("alpha", "sync"), ("beta", "uninstall")):
+        source = write_skill(tmp_path / name, name, generated=True)
+        entry = trash_copy(
+            source,
+            target_format=AgentFormat.HERMES,
+            reason="test",
+            action=action,
+        )
+        if name == "alpha":
+            _set_trashed_at(entry, old)
+    runner = CliRunner()
+
+    by_skill = runner.invoke(main, ["trash", "list", "--skill", "beta"])
+    assert by_skill.exit_code == 0, by_skill.output
+    assert "beta (hermes)" in by_skill.output
+    assert "alpha (hermes)" not in by_skill.output
+
+    by_action = runner.invoke(main, ["trash", "list", "--action", "sync"])
+    assert "alpha (hermes)" in by_action.output
+    assert "beta (hermes)" not in by_action.output
+
+    by_age = runner.invoke(main, ["trash", "list", "--older-than", "30d"])
+    assert "alpha (hermes)" in by_age.output
+    assert "beta (hermes)" not in by_age.output
+
+    listed_json = runner.invoke(main, ["trash", "list", "--skill", "beta", "--json"])
+    document = json.loads(listed_json.output)
+    assert [row["skill"] for row in document["entries"]] == ["beta"]
+
+    bad = runner.invoke(main, ["trash", "list", "--older-than", "nope"])
+    assert bad.exit_code == 2
+
+
+def test_trash_pin_and_unpin_accept_several_ids_and_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.console, "width", 400)
+    entries = []
+    for name in ("one", "two"):
+        entries.append(
+            trash_copy(
+                write_skill(tmp_path / "src", name, generated=True),
+                target_format=AgentFormat.HERMES,
+                reason="test",
+                action="uninstall",
+            )
+        )
+    runner = CliRunner()
+
+    pinned = runner.invoke(main, ["trash", "pin", entries[0].id, entries[1].id])
+    assert pinned.exit_code == 0, pinned.output
+    assert all(entry.pinned for entry in list_trash())
+
+    pinned_json = runner.invoke(main, ["trash", "pin", entries[0].id, "--json"])
+    document = json.loads(pinned_json.output)
+    assert document["action"] == "pinned"
+    assert document["entries"][0]["pinned"] is True
+
+    unpinned = runner.invoke(
+        main,
+        ["trash", "unpin", entries[0].id, entries[1].id, "--json"],
+    )
+    assert unpinned.exit_code == 0, unpinned.output
+    document = json.loads(unpinned.output)
+    assert document["action"] == "unpinned"
+    assert all("pinned" not in row for row in document["entries"])
+    assert not any(entry.pinned for entry in list_trash())
+
+
+def test_restore_batch_reports_what_was_restored_before_a_failure(
+    tmp_path, monkeypatch
+):
+    first = write_skill(tmp_path / "one", "alpha")
+    second = write_skill(tmp_path / "two", "beta")
+    first_entry = trash_copy(
+        first,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    second_entry = trash_copy(
+        second,
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    original = trash._create_restore_staging
+    calls: list[Path] = []
+
+    def fail_second(destination):
+        calls.append(destination)
+        if len(calls) == 2:
+            raise OSError("no space")
+        return original(destination)
+
+    monkeypatch.setattr(trash, "_create_restore_staging", fail_second)
+
+    with pytest.raises(TrashError, match="Already restored") as excinfo:
+        restore_entries([first_entry, second_entry])
+
+    assert first_entry.id in str(excinfo.value)
+    assert first.exists()
+    assert not second.exists()
+    assert [entry.id for entry in list_trash()] == [second_entry.id]
+
+
+def test_trash_remove_deletes_one_entry_and_refuses_protected_without_force(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(cli.console, "width", 400)
+    generated = trash_copy(
+        write_skill(tmp_path / "src", "made", generated=True),
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    hand = trash_copy(
+        write_skill(tmp_path / "src", "hand"),
+        target_format=AgentFormat.HERMES,
+        reason="test",
+        action="uninstall",
+    )
+    runner = CliRunner()
+
+    refused = runner.invoke(main, ["trash", "remove", hand.id])
+    assert refused.exit_code == 1
+    assert "protected" in refused.output
+    assert {entry.id for entry in list_trash()} == {generated.id, hand.id}
+
+    removed = runner.invoke(main, ["trash", "remove", generated.id])
+    assert removed.exit_code == 0, removed.output
+    assert "removed" in removed.output
+    assert [entry.id for entry in list_trash()] == [hand.id]
+
+    removed_json = runner.invoke(
+        main, ["trash", "remove", hand.id, "--force", "--json"]
+    )
+    assert removed_json.exit_code == 0, removed_json.output
+    assert json.loads(removed_json.output)["action"] == "remove"
+    assert list_trash() == []

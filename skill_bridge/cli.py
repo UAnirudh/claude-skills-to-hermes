@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import click
@@ -123,20 +123,26 @@ from skill_bridge.sync import (
     sync_profile,
 )
 from skill_bridge.trash import (
+    DamagedEntry,
     RestoreOutcome,
     RestorePreview,
     TrashEntry,
     TrashError,
+    damaged_entry_size,
     empty_trash,
     find_entry,
     is_protected_entry,
+    list_damaged_trash,
     list_trash,
     parse_age,
     parse_size,
     preview_restore_entries,
     preview_undo_last,
     prune_trash,
+    remove_damaged_trash,
+    remove_entry,
     restore_entries_outcomes,
+    restore_entry_outcome,
     set_entry_pinned,
     trash_batch,
     trash_entry_size,
@@ -146,6 +152,7 @@ from skill_bridge.trash import (
     trash_root,
     trash_size,
     undo_last_outcomes,
+    verify_trash,
 )
 from skill_bridge.validator import validate_skill
 from skill_bridge.watch import git_sources, watch_from_config, watch_roots
@@ -1608,6 +1615,9 @@ def _echo_trash_document(
     replaced: list[tuple[TrashEntry, ...]] | None = None,
     previews: list[RestorePreview] | None = None,
     usage: tuple[int, int, int] | None = None,
+    over_limit: bool = False,
+    include_size: bool = False,
+    damaged: list[DamagedEntry] | None = None,
 ) -> None:
     """Print one machine-readable trash report.
 
@@ -1617,6 +1627,8 @@ def _echo_trash_document(
     rows: list[dict[str, object]] = []
     for index, entry in enumerate(entries):
         row = entry.to_dict()
+        if include_size:
+            row["size-bytes"] = trash_entry_size(entry)
         if is_protected_entry(entry):
             row["protected"] = True
         if previews is not None:
@@ -1631,24 +1643,25 @@ def _echo_trash_document(
         if replaced is not None:
             row["replaced"] = [item.id for item in replaced[index]]
         rows.append(row)
-    summary: dict[str, int] = {"entries": len(rows)}
+    summary: dict[str, object] = {"entries": len(rows)}
     if usage is not None:
         size_bytes, max_bytes, max_entries = usage
         summary["size-bytes"] = size_bytes
         summary["max-bytes"] = max_bytes
         summary["max-entries"] = max_entries
-    click.echo(
-        json.dumps(
-            {
-                "report-version": 1,
-                "dry-run": dry_run,
-                "action": action,
-                "entries": rows,
-                "summary": summary,
-            },
-            indent=2,
-        )
-    )
+        summary["over-limit"] = over_limit
+    document: dict[str, object] = {
+        "report-version": 1,
+        "dry-run": dry_run,
+        "action": action,
+        "entries": rows,
+        "summary": summary,
+    }
+    if damaged is not None:
+        document["damaged-entries"] = [
+            {"id": item.id, "reason": item.reason} for item in damaged
+        ]
+    click.echo(json.dumps(document, indent=2))
 
 
 def _print_restore_dry_run(previews: list[RestorePreview]) -> None:
@@ -1657,7 +1670,7 @@ def _print_restore_dry_run(previews: list[RestorePreview]) -> None:
         console.print(
             f"[cyan]would restore[/cyan] {escape(entry.skill_name)} "
             f"({escape(entry.target_format)}) "
-            f"[dim]{escape(str(entry.original_path))}[/dim]"
+            f"[dim]{escape(str(preview.path))}[/dim]"
         )
         if preview.replace:
             console.print(
@@ -1703,27 +1716,79 @@ def _trash_marker(entry: TrashEntry) -> str:
     return ""
 
 
-def _print_trash(root: Path, *, as_json: bool = False) -> None:
+def _filter_trash_entries(
+    entries: list[TrashEntry],
+    *,
+    skill: str | None,
+    action: str | None,
+    older_than: timedelta | None,
+) -> list[TrashEntry]:
+    """Entries that match the optional trash list filters."""
+    cutoff = datetime.now(timezone.utc) - older_than if older_than is not None else None
+    filtered: list[TrashEntry] = []
+    for entry in entries:
+        if skill is not None and entry.skill_name != skill:
+            continue
+        if action is not None and entry.action != action:
+            continue
+        if cutoff is not None:
+            try:
+                when = datetime.fromisoformat(entry.trashed_at)
+            except ValueError:
+                continue
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if when >= cutoff:
+                continue
+        filtered.append(entry)
+    return filtered
+
+
+def _print_trash(
+    root: Path,
+    *,
+    as_json: bool = False,
+    skill: str | None = None,
+    action: str | None = None,
+    older_than: timedelta | None = None,
+) -> None:
     """List every copy kept in the trash, with the id to restore it."""
-    entries = list_trash()
-    size = trash_size(entries)
+    all_entries = list_trash()
+    size = trash_size(all_entries)
     max_size = trash_max_bytes()
     max_count = trash_max_entries()
+    over_limit = size > max_size or len(all_entries) > max_count
+    damaged = list_damaged_trash()
+    entries = _filter_trash_entries(
+        all_entries, skill=skill, action=action, older_than=older_than
+    )
+    filtered = skill is not None or action is not None or older_than is not None
     if as_json:
         _echo_trash_document(
             entries,
             dry_run=False,
             action="list",
             usage=(size, max_size, max_count),
+            over_limit=over_limit,
+            include_size=True,
+            damaged=damaged,
         )
         return
     console.print(f"[bold]Trash:[/bold] {escape(str(root))}")
     console.print(
         f"[dim]Using {_format_bytes(size)} of {_format_bytes(max_size)}, "
-        f"{len(entries)} of {max_count} entries.[/dim]"
+        f"{len(all_entries)} of {max_count} entries.[/dim]"
     )
-    if not entries:
-        console.print("[dim]Trash is empty.[/dim]")
+    if over_limit:
+        console.print(
+            f"{WARN} Trash is over its limit. "
+            "Protected or pinned copies can keep it over."
+        )
+    if not entries and not damaged:
+        if filtered:
+            console.print("[dim]No entries match the filter.[/dim]")
+        else:
+            console.print("[dim]Trash is empty.[/dim]")
         return
     for entry in entries:
         marker = (
@@ -1735,11 +1800,26 @@ def _print_trash(root: Path, *, as_json: bool = False) -> None:
             f"[dim]{escape(entry.action)}  {escape(entry.reason)}  "
             f"{escape(entry.trashed_at)}[/dim]{marker}"
         )
-        console.print(f"    {escape(str(entry.original_path))}")
-    console.print(
-        f"\n[bold]{len(entries)} trashed copy(ies)[/bold]. "
-        "Run skill-bridge restore <id> to put one back."
-    )
+        console.print(
+            f"    {escape(str(entry.original_path))}  "
+            f"[dim]{_format_bytes(trash_entry_size(entry))}[/dim]"
+        )
+    for item in damaged:
+        console.print(
+            f"  [cyan]{escape(item.id)}[/cyan]  [yellow]damaged[/yellow]  "
+            f"[dim]{escape(item.reason)}[/dim]"
+        )
+    shown = len(entries) + len(damaged)
+    if filtered:
+        console.print(
+            f"\n[bold]{len(entries)} of {len(all_entries)} trashed copy(ies) "
+            "match[/bold]. Run skill-bridge restore <id> to put one back."
+        )
+    else:
+        console.print(
+            f"\n[bold]{shown} trashed copy(ies)[/bold]. "
+            "Run skill-bridge restore <id> to put one back."
+        )
 
 
 def _run_empty_trash(dry_run: bool, *, as_json: bool = False) -> None:
@@ -1818,10 +1898,11 @@ def _run_prune_trash(
         )
     except TrashError as exc:
         raise _trash_error(exc, as_json=as_json) from exc
+    damaged = remove_damaged_trash(dry_run=dry_run)
     if as_json:
-        _echo_trash_document(removed, dry_run=dry_run, action="prune")
+        _echo_trash_document(removed, dry_run=dry_run, action="prune", damaged=damaged)
         return
-    if not removed:
+    if not removed and not damaged:
         console.print("[dim]Nothing to prune.[/dim]")
         return
     verb = "would remove" if dry_run else "removed"
@@ -1831,6 +1912,11 @@ def _run_prune_trash(
             f"[red]{verb:<12}[/] {escape(entry.skill_name)} "
             f"({escape(entry.target_format)}) [dim]{escape(entry.reason)}[/dim]{marker}"
         )
+    for item in damaged:
+        console.print(
+            f"[red]{verb:<12}[/] [yellow]damaged[/yellow] {escape(item.id)} "
+            f"[dim]{escape(item.reason)}[/dim]"
+        )
     if dry_run:
         protected = [entry for entry in removed if is_protected_entry(entry)]
         if protected:
@@ -1838,16 +1924,19 @@ def _run_prune_trash(
                 f"\n[yellow]Warning:[/yellow] {len(protected)} protected "
                 "copy(ies) would be removed. Re-run with --force to remove them."
             )
-        freed = sum(trash_entry_size(entry) for entry in removed)
+        freed = sum(trash_entry_size(entry) for entry in removed) + sum(
+            damaged_entry_size(item) for item in damaged
+        )
+        total = len(removed) + len(damaged)
         console.print(
-            f"\n[bold]Would remove {len(removed)} copy(ies), freeing "
+            f"\n[bold]Would remove {total} copy(ies), freeing "
             f"{_format_bytes(freed)}[/bold]. Re-run without --dry-run to prune."
         )
     else:
         freed = before - trash_size()
+        total = len(removed) + len(damaged)
         console.print(
-            f"\n[bold]Removed {len(removed)} copy(ies), freeing "
-            f"{_format_bytes(freed)}[/bold]"
+            f"\n[bold]Removed {total} copy(ies), freeing {_format_bytes(freed)}[/bold]"
         )
 
 
@@ -1888,6 +1977,13 @@ def _run_prune_trash(
     help="Keep at most N newest copies",
 )
 @click.option(
+    "--to",
+    "to_path",
+    default=None,
+    metavar="PATH",
+    help="Put one restored copy at PATH instead of its original path",
+)
+@click.option(
     "--force",
     is_flag=True,
     help="Replace a copy already at the original path, or prune protected copies",
@@ -1912,6 +2008,7 @@ def restore_cmd(
     max_size: str | None,
     older_than: str | None,
     max_entries: int | None,
+    to_path: str | None,
     force: bool,
     dry_run: bool,
     lock_timeout: float,
@@ -1944,6 +2041,10 @@ def restore_cmd(
         raise click.UsageError(
             "Use one of --all, --empty or --max-size (also --older-than, --max-entries)"
         )
+    if to_path is not None and (
+        restore_all or empty_all or cleanup or len(entries) != 1
+    ):
+        raise click.UsageError("Use --to with one entry id, not --all or cleanup")
     if empty_all:
         _run_empty_trash(dry_run, as_json=as_json)
         return
@@ -1979,9 +2080,17 @@ def restore_cmd(
                 if entry.id not in seen:
                     seen.add(entry.id)
                     selected.append(entry)
+        destination = (
+            Path(os.path.abspath(os.path.expanduser(to_path)))
+            if to_path is not None
+            else None
+        )
         if dry_run:
             previews = preview_restore_entries(
-                selected, force=force, lock_wait=lock_timeout
+                selected,
+                force=force,
+                lock_wait=lock_timeout,
+                destination=destination,
             )
             if as_json:
                 _echo_trash_document(
@@ -1995,9 +2104,19 @@ def restore_cmd(
                 return
             _print_restore_dry_run(previews)
             return
-        outcomes = restore_entries_outcomes(
-            selected, force=force, lock_wait=lock_timeout
-        )
+        if destination is not None:
+            outcomes = [
+                restore_entry_outcome(
+                    selected[0],
+                    force=force,
+                    lock_wait=lock_timeout,
+                    destination=destination,
+                )
+            ]
+        else:
+            outcomes = restore_entries_outcomes(
+                selected, force=force, lock_wait=lock_timeout
+            )
     except TrashError as exc:
         raise _trash_error(exc, as_json=as_json) from exc
     if as_json:
@@ -2073,10 +2192,44 @@ def trash_group() -> None:
 
 
 @trash_group.command("list")
+@click.option(
+    "--skill", "skill", default=None, metavar="NAME", help="Show entries for one skill"
+)
+@click.option(
+    "--action",
+    "action",
+    default=None,
+    metavar="ACTION",
+    help="Show entries saved by one action",
+)
+@click.option(
+    "--older-than",
+    "older_than",
+    default=None,
+    metavar="AGE",
+    help="Show entries older than AGE (e.g. 30d)",
+)
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
-def trash_list_cmd(as_json: bool) -> None:
+def trash_list_cmd(
+    skill: str | None,
+    action: str | None,
+    older_than: str | None,
+    as_json: bool,
+) -> None:
     """List trashed copies."""
-    _print_trash(trash_root(), as_json=as_json)
+    age = None
+    if older_than is not None:
+        try:
+            age = parse_age(older_than)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="'--older-than'") from exc
+    _print_trash(
+        trash_root(),
+        as_json=as_json,
+        skill=skill,
+        action=action,
+        older_than=age,
+    )
 
 
 @trash_group.command("empty")
@@ -2091,32 +2244,98 @@ def trash_empty_cmd(dry_run: bool, as_json: bool) -> None:
     _run_empty_trash(dry_run, as_json=as_json)
 
 
-@trash_group.command("pin")
-@click.argument("entry")
-def trash_pin_cmd(entry: str) -> None:
-    """Keep a trashed copy safe from pruning."""
+def _set_pins(identifiers: tuple[str, ...], pinned: bool, *, as_json: bool) -> None:
+    """Pin or unpin several trash entries and report each one."""
+    verb = "pinned" if pinned else "unpinned"
     try:
-        updated = set_entry_pinned(entry, True)
+        selected = [find_entry(identifier) for identifier in identifiers]
+        updated = [set_entry_pinned(entry.id, pinned) for entry in selected]
     except TrashError as exc:
-        raise _trash_error(exc, as_json=False) from exc
-    console.print(
-        f"{OK} pinned {escape(updated.id)}: {escape(updated.skill_name)} "
-        f"({escape(updated.target_format)})"
-    )
+        raise _trash_error(exc, as_json=as_json) from exc
+    if as_json:
+        _echo_trash_document(updated, dry_run=False, action=verb)
+        return
+    for entry in updated:
+        console.print(
+            f"{OK} {verb} {escape(entry.id)}: {escape(entry.skill_name)} "
+            f"({escape(entry.target_format)})"
+        )
+
+
+@trash_group.command("pin")
+@click.argument("entries", nargs=-1, required=True)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_pin_cmd(entries: tuple[str, ...], as_json: bool) -> None:
+    """Keep trashed copies safe from pruning."""
+    _set_pins(entries, True, as_json=as_json)
 
 
 @trash_group.command("unpin")
+@click.argument("entries", nargs=-1, required=True)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_unpin_cmd(entries: tuple[str, ...], as_json: bool) -> None:
+    """Let pruning remove pinned trashed copies again."""
+    _set_pins(entries, False, as_json=as_json)
+
+
+@trash_group.command("remove")
 @click.argument("entry")
-def trash_unpin_cmd(entry: str) -> None:
-    """Let pruning remove a pinned trashed copy again."""
+@click.option("--force", is_flag=True, help="Also remove a protected or pinned copy")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_remove_cmd(entry: str, force: bool, as_json: bool) -> None:
+    """Remove one copy from the trash."""
     try:
-        updated = set_entry_pinned(entry, False)
+        removed = remove_entry(entry, force=force)
     except TrashError as exc:
-        raise _trash_error(exc, as_json=False) from exc
+        raise _trash_error(exc, as_json=as_json) from exc
+    if as_json:
+        _echo_trash_document([removed], dry_run=False, action="remove")
+        return
     console.print(
-        f"{OK} unpinned {escape(updated.id)}: {escape(updated.skill_name)} "
-        f"({escape(updated.target_format)})"
+        f"{OK} removed {escape(removed.id)}: {escape(removed.skill_name)} "
+        f"({escape(removed.target_format)})"
     )
+
+
+@trash_group.command("verify")
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def trash_verify_cmd(as_json: bool) -> None:
+    """Check that every trashed copy is complete and readable."""
+    checked, problems = verify_trash()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "report-version": 1,
+                    "ok": not problems,
+                    "checked": checked,
+                    "problems": [
+                        {
+                            "id": problem.id,
+                            "skill": problem.skill_name,
+                            "message": problem.message,
+                        }
+                        for problem in problems
+                    ],
+                },
+                indent=2,
+            )
+        )
+    elif problems:
+        for problem in problems:
+            console.print(
+                f"[red]damaged[/red] {escape(problem.id)} "
+                f"({escape(problem.skill_name)}): {escape(problem.message)}"
+            )
+        console.print(
+            f"\n[bold]{len(problems)} problem(s) in {checked} trashed copy(ies)[/bold]"
+        )
+    else:
+        console.print(
+            f"{OK} checked {checked} trashed copy(ies): all are complete and readable."
+        )
+    if problems:
+        raise SystemExit(1)
 
 
 @trash_group.command("prune")

@@ -701,10 +701,11 @@ skill-bridge restore --dry-run
 
 Before a restore changes anything, it checks that the saved copy is complete
 and readable. A missing file, a changed file or a file that cannot be read
-stops the restore with exit code 1, and `--dry-run` reports the same error. A
-restore puts the copy back at its original path and removes that entry from
-the trash. If a copy is already there, restore keeps both and exits 1 unless
-`--force` is passed; `--force` saves the copy it replaces in the trash first
+stops the restore with exit code 1, and `--dry-run` reports the same error. A restore puts the copy back at its original path and removes that entry from
+the trash. Use `restore <id> --to PATH` to put one copy at another path. That
+path gets no config changes, because the saved config files belong to the
+original location. If a copy is already there, restore keeps both and exits 1
+unless `--force` is passed; `--force` saves the copy it replaces in the trash first
 and then replaces it. `--all` restores every entry, and `--dry-run` shows what
 would be restored, what would be replaced, which config files would change and
 what would be saved in the trash first, without changing anything. A restore or undo takes the same
@@ -753,10 +754,14 @@ copies and config, so a `restore` or `undo` cannot run in the middle;
 The trash keeps at most 100 MiB, 200 entries, and entries up to 30 days old by
 default. Each new entry removes old or extra entries to fit. Automatic pruning
 keeps the newest entry even if it alone exceeds a limit, and keeps entries that
-hold a hand-written skill or a config snapshot. Use `trash pin <id>` to keep
-one entry safe too, and `trash unpin <id>` to clear the pin; a pinned entry
-shows `pinned` in `trash list`. An explicit prune refuses to remove protected
-entries unless you pass `--force`; `--empty` removes them without a flag. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
+hold a hand-written skill or a config snapshot. Use `trash pin <id> ...` to keep
+one or more entries safe too, and `trash unpin <id> ...` to clear the pin; a
+pinned entry shows `pinned` in `trash list`. Both commands accept `--json`.
+`trash remove <id>` deletes one entry and asks for `--force` on a protected
+entry. `trash verify` checks every entry and exits 1 when a copy is incomplete
+or unreadable. An explicit prune also removes damaged trash folders, and
+refuses to remove protected entries unless you pass `--force`; `--empty`
+removes them without a flag. Set `SKILL_BRIDGE_TRASH_MAX_BYTES`,
 `SKILL_BRIDGE_TRASH_MAX_ENTRIES`, and `SKILL_BRIDGE_TRASH_MAX_AGE` to change the
 limits. To clean the trash now:
 
@@ -770,8 +775,12 @@ skill-bridge trash prune --older-than 30d --max-entries 100
 ```
 
 `skill-bridge trash list` (and `restore` with no id) shows the used size and
-entry count next to the size and entry limits. Its JSON report puts
-`size-bytes`, `max-bytes` and `max-entries` in `summary`.
+entry count next to the size and entry limits, and warns when the trash is over
+a limit. Each entry shows its size, and a damaged trash folder shows `damaged`.
+Use `--skill NAME`, `--action ACTION` and `--older-than AGE` to filter the list.
+Its JSON report puts `size-bytes`, `max-bytes`, `max-entries` and `over-limit`
+in `summary`, gives each entry its `size-bytes`, and lists damaged folders under
+`damaged-entries`.
 `--empty` removes every entry. `--max-size SIZE` removes the oldest entries
 until the trash fits SIZE. `--older-than AGE` removes entries older than AGE,
 and `--max-entries N` keeps only the N newest entries. All accept `--dry-run`.
@@ -827,10 +836,13 @@ skill-bridge cache prune [--all] [--dry-run]   # remove stale entries; checkouts
 skill-bridge doctor [--profile NAME | --all-profiles] [-c PATH] [--strict] [--fix] [--json [--schema]] [--lock-timeout S]
 skill-bridge accept [--profile NAME] [-c PATH] [--skill NAME] [--lock-timeout S]
 skill-bridge conflicts [--profile NAME] [-c PATH] [--skill NAME] [--keep <harness> | --keep-merge | --accept] [--lock-timeout S]
-skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--force] [--dry-run] [--lock-timeout S] [--json]   # list, restore or clean the trash
+skill-bridge restore [ENTRY ... | --all | --empty | --max-size SIZE | --older-than AGE | --max-entries N] [--to PATH] [--force] [--dry-run] [--lock-timeout S] [--json]   # list, restore or clean the trash
 skill-bridge undo [--force] [--dry-run] [--lock-timeout S] [--json]   # restore the last operation's saved copies
-skill-bridge trash list|empty|prune [--max-size SIZE] [--older-than AGE] [--max-entries N] [--dry-run] [--json]   # inspect or clean the trash
-skill-bridge trash pin|unpin <id>   # keep one trashed copy safe from pruning, or clear the pin
+skill-bridge trash list [--skill NAME] [--action ACTION] [--older-than AGE] [--json]   # inspect the trash
+skill-bridge trash empty|prune [--max-size SIZE] [--older-than AGE] [--max-entries N] [--dry-run] [--force] [--json]   # clean the trash
+skill-bridge trash pin|unpin <id> ... [--json]   # keep trashed copies safe from pruning, or clear the pins
+skill-bridge trash remove <id> [--force] [--json]   # remove one trashed copy
+skill-bridge trash verify [--json]   # check every trashed copy is complete and readable
 skill-bridge remove <profile> [-c PATH] [--trash-copies] [--dry-run] [--lock-timeout S]   # remove a profile and optionally trash its copies
 skill-bridge annotate [--report FILE|-] [--format github|sarif] [--profile NAME] [-c PATH]
 skill-bridge diff [--skill NAME] [--profile NAME] [-c PATH]
